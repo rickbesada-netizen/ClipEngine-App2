@@ -324,6 +324,18 @@ def is_asset_video(name: str) -> bool:
     return bool(ASSET_VIDEO_RX.search(Path(name).stem))
 
 
+DROPBOX_RX = re.compile(r"^https?://(www\.)?dropbox\.com/(scl/f[io]|s|sh)/", re.I)
+
+
+def dropbox_direct(url: str) -> str:
+    """A Dropbox share link with dl=1 downloads straight away: the file itself, or a folder as one zip."""
+    import urllib.parse
+    u = urllib.parse.urlsplit(url.strip())
+    q = [(k, v) for k, v in urllib.parse.parse_qsl(u.query, keep_blank_values=True) if k not in ("dl", "raw")]
+    q.append(("dl", "1"))
+    return urllib.parse.urlunsplit((u.scheme, "www.dropbox.com", u.path, urllib.parse.urlencode(q), ""))
+
+
 def direct_download(url: str, dest: Path, progress, cancel) -> Path:
     """Downloads a direct file link (a .zip or video on any site, e.g. a campaign's reference materials)."""
     import urllib.parse
@@ -336,8 +348,37 @@ def direct_download(url: str, dest: Path, progress, cancel) -> Path:
     k = 2
     while out.exists():
         out = dest / f"{Path(name).stem} ({k}){Path(name).suffix}"; k += 1
+    if DROPBOX_RX.match(url):
+        url = dropbox_direct(url)
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ClipEngine"})
-    with urllib.request.urlopen(req, timeout=60) as r, open(out, "wb") as fh:
+    with urllib.request.urlopen(req, timeout=120) as r:
+        # Use the server's own file name when it gives one (Dropbox does: "Footage.zip", "clip 1.mp4")
+        cd = r.headers.get("content-disposition") or ""
+        m = re.search(r"filename\*=UTF-8''([^;]+)", cd, re.I) or re.search(r'filename="?([^";]+)"?', cd, re.I)
+        if m:
+            nm = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", urllib.parse.unquote(m.group(1)).strip())[:150]
+            if nm:
+                out = dest / nm
+                k = 2
+                while out.exists():
+                    out = dest / f"{Path(nm).stem} ({k}){Path(nm).suffix}"; k += 1
+        name = out.name
+        _fetch_to(r, out, name, progress, cancel)
+    if out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        raise RuntimeError("That link downloaded an empty file.")
+    if not re.search(r"\.(zip|mp4|mov|mkv|webm|m4v|avi|png|jpe?g|webp|pdf|docx?|txt)$", out.name, re.I):
+        with open(out, "rb") as fh:
+            head = fh.read(8)
+        if head[:2] == b"PK":
+            out = out.rename(out.with_name(out.name + ".zip"))
+        elif head[4:8] == b"ftyp":
+            out = out.rename(out.with_name(out.name + ".mp4"))
+    return out
+
+
+def _fetch_to(r, out: Path, name: str, progress, cancel):
+    with open(out, "wb") as fh:
         total = int(r.headers.get("content-length") or 0)
         got = 0
         while True:
@@ -352,10 +393,6 @@ def direct_download(url: str, dest: Path, progress, cancel) -> Path:
                 progress(f"Downloading {name} {got / total * 100:.0f}%", 0.8 * got / total)
             else:
                 progress(f"Downloading {name} ({got // 1048576} MB)", 0.4)
-    if out.stat().st_size == 0:
-        out.unlink(missing_ok=True)
-        raise RuntimeError("That link downloaded an empty file.")
-    return out
 
 
 def unpack(paths: list[Path], footage_dir: Path, assets_dir: Path) -> dict:

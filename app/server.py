@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.error
 import uuid
 import webbrowser
 from pathlib import Path
@@ -440,14 +441,21 @@ def process(j: dict):
 
     src_url = j["url"]
     progress("Starting", 0.01)
-    if P.DRIVE_RX.search(src_url) or P.DIRECT_RX.match(src_url.strip()):
+    if P.DRIVE_RX.search(src_url) or P.DIRECT_RX.match(src_url.strip()) or P.DROPBOX_RX.match(src_url.strip()):
         footage = P.DATA / "imports" / campaign_folder_name(camp["id"])
         if P.DRIVE_RX.search(src_url):
             got = P.drive_import(src_url, footage / "_incoming", progress, cancel)
             where = "Google Drive"
         else:
-            got = [P.direct_download(src_url.strip(), footage / "_incoming", progress, cancel)]
-            where = "that link"
+            where = "Dropbox" if P.DROPBOX_RX.match(src_url.strip()) else "that link"
+            try:
+                got = [P.direct_download(src_url.strip(), footage / "_incoming", progress, cancel)]
+            except urllib.error.HTTPError as e:
+                if where == "Dropbox":
+                    raise RuntimeError(f"Dropbox refused the download ({e.code}). Make sure the link is shared as "
+                                       "\"Anyone with the link\". Very large folders can't download as one zip: share "
+                                       "the sub-folders or files instead.") from None
+                raise
         progress("Unpacking", 0.92)
         res = P.unpack(got, footage, assets_dir(camp["id"]))
         shutil.rmtree(footage / "_incoming", ignore_errors=True)
@@ -987,10 +995,10 @@ def add_jobs():
     if not urls:
         return jsonify(error="Add at least one link or file path."), 400
     share = [u for u in urls if re.search(r"frame\.io|f\.io/|dropbox\.com|wetransfer|mega\.nz|onedrive|sharepoint|box\.com", u, re.I)
-             and not P.DIRECT_RX.match(u)]
+             and not P.DIRECT_RX.match(u) and not P.DROPBOX_RX.match(u)]
     if share:
-        return jsonify(error="That's a download page (Frame.io, Dropbox…), not a video. Download the files to your PC first, "
-                             "then drag them (or the zip) into Clip Engine. Google Drive links work directly."), 400
+        return jsonify(error="That's a download page (Frame.io, WeTransfer…), not a video. Download the files to your PC first, "
+                             "then drag them (or the zip) into Clip Engine. Google Drive and Dropbox links work directly."), 400
     profiles = [u for u in urls if re.match(r"^https?://(www\.)?(x|twitter)\.com/[\w]+/?(\?.*)?$", u, re.I)
                 or re.match(r"^https?://(www\.)?instagram\.com/(?!reel|reels|p|tv|stories)[\w.]+/?(\?.*)?$", u, re.I)
                 or re.match(r"^https?://(www\.)?tiktok\.com/@[\w.]+/?(\?.*)?$", u, re.I)]
