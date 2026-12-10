@@ -1595,7 +1595,7 @@ def trickster_accounts():
     """The account pool: every Trickster profile and which platforms it is signed into, plus which
     campaign (if any) already uses it for each platform."""
     try:
-        data = trickster_call("profile-logins", {}, timeout=180)
+        data = trickster_call("profile-logins", {}, timeout=900)
     except Exception as e:  # noqa: BLE001
         msg = str(e)
         if "Unknown endpoint" in msg:
@@ -1620,11 +1620,11 @@ def trickster_accounts():
                     break
         out.append({"no": d.get("no"), "profile_id": d.get("profile_id"), "group": d.get("group"),
                     "client": d.get("client"), "account": d.get("account"), "is_open": d.get("is_open"),
-                    "logins": d.get("logins") or {}, "used": used})
+                    "logins": d.get("logins") or {}, "used": used, "cloud_only": d.get("cloud_only") or []})
     pool = YT.pool_list()
     for x in out:
         x["yt_spare"] = pool.get(str(x["no"]).lower()) or pool.get(str(x["profile_id"] or "").lower())
-    return jsonify(profiles=out)
+    return jsonify(profiles=out, cloud_checked=data.get("cloud_checked"), cloud_error=data.get("cloud_error"))
 
 
 @APP.get("/api/pool/youtube")

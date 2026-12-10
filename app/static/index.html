@@ -1739,10 +1739,11 @@ function mkStep(){
 let POOL = null, POOL_P = 'youtube';
 const POOL_COL = { youtube: 'YouTube profile', tiktok: 'TikTok profile', instagram: 'Instagram profile', x: 'X profile', facebook: 'Facebook profile' };
 async function poolScan(){
-  $('#pool-msg').textContent = 'Scanning Trickster profiles (reads only which sites they’re signed into)...';
-  try { POOL = (await api('/api/trickster/accounts', null, 'GET', 240000)).profiles || []; }
+  $('#pool-msg').textContent = 'Scanning Trickster profiles and their cloud logins (only which sites they’re signed into). The first scan can take a few minutes...';
+  let res;
+  try { res = await api('/api/trickster/accounts', null, 'GET', 960000); POOL = res.profiles || []; }
   catch (e) { $('#pool-msg').textContent = ''; toast(e.message); return; }
-  $('#pool-msg').textContent = 'Found ' + POOL.length + ' profiles.' + (POOL.some(x => Object.values(x.logins).includes('unknown')) ? ' Profiles never opened show as unknown.' : '');
+  $('#pool-msg').textContent = 'Found ' + POOL.length + ' profiles' + (res.cloud_checked ? ', ' + res.cloud_checked + ' with logins saved in Trickster\u2019s cloud' : '') + '.' + (res.cloud_error ? ' ' + res.cloud_error : '');
   poolRender();
 }
 function poolRender(){
@@ -1762,6 +1763,7 @@ function poolRender(){
     card.append(el('div', 'no', 'Profile ' + x.no + (x.profile_id && String(x.profile_id) !== String(x.no) ? ' · ' + x.profile_id : '') + (x.is_open ? ' (open)' : '')));
     const who = [x.account, x.client, x.group].filter(Boolean).join(' · ');
     if (who) card.append(el('div', 'hint', who));
+    if ((x.cloud_only || []).includes(p)) card.append(el('div', 'hint', 'Signed in on Trickster\u2019s cloud copy (comes back when the profile opens)'));
     if (u){ card.append(el('div', 'ok-line', 'In use: ' + u.name + (u.via_default ? ' (its main profile)' : ''))); }
     else {
       if (p === 'youtube' && x.yt_spare){ const nc = /^\(no channel/.test(x.yt_spare.name || '');
