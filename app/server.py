@@ -1318,7 +1318,8 @@ def google_callback():
         key = YT.finish(request.args.get("code", ""), request.args.get("state", ""))
     except Exception as e:  # noqa: BLE001
         return OAUTH_PAGE.format(f"<h2>Not connected</h2><p>{html.escape(str(e))}</p>")
-    who = campaign_by_id(key)["name"] if key else "The default channel"
+    who = (("Spare channel (Trickster profile " + key[5:] + ")") if str(key).startswith("pool-")
+           else campaign_by_id(key)["name"]) if key else "The default channel"
     return OAUTH_PAGE.format(f"<h2>Connected</h2><p><b>{html.escape(who)}</b> can now upload to YouTube. You can close this tab.</p>")
 
 
@@ -1620,7 +1621,80 @@ def trickster_accounts():
         out.append({"no": d.get("no"), "profile_id": d.get("profile_id"), "group": d.get("group"),
                     "client": d.get("client"), "account": d.get("account"), "is_open": d.get("is_open"),
                     "logins": d.get("logins") or {}, "used": used})
+    pool = YT.pool_list()
+    for x in out:
+        x["yt_spare"] = pool.get(str(x["no"]).lower()) or pool.get(str(x["profile_id"] or "").lower())
     return jsonify(profiles=out)
+
+
+@APP.get("/api/pool/youtube")
+def pool_youtube():
+    return jsonify(YT.pool_list())
+
+
+@APP.post("/api/pool/youtube/connect")
+def pool_youtube_connect():
+    """Starts connecting a spare channel (a Trickster profile no campaign uses yet) and opens the sign-in in it."""
+    prof = re.sub(r"[^\w .-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
+    if not prof:
+        return jsonify(error="Which Trickster profile?"), 400
+    try:
+        url = YT.start_connect(YT.pool_key(prof), RUN_PORT)
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=str(e)), 400
+    try:
+        trickster_call("profile-open", {"profile_id": prof, "url": url})
+        opened = True
+    except Exception:  # noqa: BLE001
+        opened = False
+    return jsonify(ok=True, url=url, opened=opened)
+
+
+@APP.post("/api/pool/youtube/close")
+def pool_youtube_close():
+    prof = str((request.get_json(force=True) or {}).get("profile") or "").strip()
+    try:
+        trickster_call("profile-close", {"profile_id": prof}, timeout=30)
+    except Exception:  # noqa: BLE001
+        pass
+    return jsonify(ok=True)
+
+
+@APP.post("/api/pool/assign")
+def pool_assign():
+    """Gives a Trickster profile to a campaign for one platform. For YouTube, its connected channel moves too:
+    from the spare pool, or from the campaign that had it (from_campaign). A channel the campaign already had
+    goes back to the spare pool under its own profile."""
+    b = request.get_json(force=True) or {}
+    plat, prof = b.get("platform"), re.sub(r"[^\w .-]", "", str(b.get("profile") or "")).strip()[:60]
+    if plat not in TRICK_PLATFORMS or not prof:
+        return jsonify(error="Unknown platform or profile"), 400
+    cid = campaign_by_id(b.get("campaign"))["id"]
+    if cid != b.get("campaign"):
+        return jsonify(error="That campaign doesn't exist"), 400
+    moved = False
+    if plat == "youtube":
+        src = YT.pool_key(prof) if YT.has_own(YT.pool_key(prof)) else None
+        frm = b.get("from_campaign")
+        if not src and frm and frm != cid and YT.has_own(frm) and trickster_profile(frm, "youtube") == prof:
+            src = frm
+        if src:
+            if YT.has_own(cid):  # the campaign's current channel goes back to the spares
+                old = trickster_profile(cid, "youtube")
+                if not old or old == prof:
+                    return jsonify(error="This campaign already has a connected YouTube channel and no Trickster "
+                                         "profile to park it under. Disconnect it first."), 409
+                YT.move(cid, YT.pool_key(old))
+            YT.move(src, cid)
+            moved = True
+    with LOCK:
+        accs = DB.setdefault("accounts", {})
+        accs.setdefault(cid, {}).setdefault("trickster", {})[plat] = prof
+        frm = b.get("from_campaign")
+        if frm and frm != cid and ((accs.get(frm) or {}).get("trickster") or {}).get(plat) == prof:
+            accs[frm]["trickster"].pop(plat, None)
+    save_db()
+    return jsonify(ok=True, moved_channel=moved)
 
 
 @APP.post("/api/trickster/close")

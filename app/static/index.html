@@ -431,9 +431,11 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       </div>
       <div class="panel" style="grid-column:1/-1" id="pool-panel">
         <h2>Account pool (from Trickster)</h2>
-        <p class="hint">Scan finds every Trickster profile and which platforms it is signed into. <b>Spare</b> = signed in but not used by any campaign yet. Give a spare account to a campaign with its menu, or drag it onto a campaign row below (or onto "New campaign"). After that, use Connect all to let Clip Engine post to it.</p>
+        <p class="hint">Scan finds every Trickster profile and which platforms it is signed into. <b>Spare</b> = signed in but not used by any campaign yet. For YouTube you can connect spares now (one Allow each) and keep them ready: giving a connected spare to a campaign, now or later, needs no sign-in again. Give a spare to a campaign with its menu, or drag it onto a campaign row below (or onto "New campaign").</p>
         <div class="row"><button class="go" id="pool-scan" type="button">Scan Trickster profiles</button><span class="hint" id="pool-msg"></span></div>
         <div id="pool-tabs" class="pool-tabs"></div>
+        <div id="pool-tools" class="row"></div>
+        <div id="pool-run"></div>
         <div id="pool-list" class="pool-list"></div>
         <div id="pool-new" class="pool-drop" hidden>Drop a spare account here to make a <b>new campaign</b> for it</div>
       </div>
@@ -1762,7 +1764,11 @@ function poolRender(){
     if (who) card.append(el('div', 'hint', who));
     if (u){ card.append(el('div', 'ok-line', 'In use: ' + u.name + (u.via_default ? ' (its main profile)' : ''))); }
     else {
-      card.append(el('div', 'hint', 'Spare'));
+      if (p === 'youtube' && x.yt_spare){ const nc = /^\(no channel/.test(x.yt_spare.name || '');
+        card.append(el('div', nc ? 'bad-line' : 'ok-line', nc ? 'Connected, but this Google account has no YouTube channel yet' : 'Spare, connected: ' + (x.yt_spare.name || 'channel') + ' \u2713'));
+        if (x.yt_spare.email) card.append(el('div', 'hint', x.yt_spare.email)); }
+      else { card.append(el('div', 'hint', 'Spare' + (p === 'youtube' ? ', not connected yet' : '')));
+        if (p === 'youtube'){ const cn = el('button', 'btn', 'Connect it now'); cn.type = 'button'; cn.onclick = () => poolConnectRun([x]); card.append(cn); } }
       card.draggable = true;
       card.ondragstart = ev => { ev.dataTransfer.setData('text/plain', JSON.stringify({ no: x.no, p })); $('#pool-new').classList.add('drop-on'); };
       card.ondragend = () => $('#pool-new').classList.remove('drop-on');
@@ -1777,15 +1783,51 @@ function poolRender(){
     card.append(sel); list.append(card);
   });
   $('#pool-new').hidden = !signed.some(x => !x.used[p]);
+  const tools = $('#pool-tools'); tools.innerHTML = '';
+  if (p === 'youtube'){ const todo = signed.filter(x => !x.used[p] && !x.yt_spare);
+    if (todo.length){ const b = el('button', 'go', 'Connect all ' + todo.length + ' spare' + (todo.length === 1 ? '' : 's')); b.type = 'button'; b.onclick = () => poolConnectRun(todo); tools.append(b);
+      tools.append(el('span', 'hint', 'Opens each spare profile, you press Allow, it moves on by itself.')); } }
+}
+let PRUN = null;
+async function poolConnectRun(list){
+  if (PRUN || BULK || MKR){ toast('Another one-by-one run is going. Finish or stop it first.'); return; }
+  await loadYT(); if (!YTS || !YTS.has_secret){ toast('Add your Google file first (YouTube panel below)'); return; }
+  PRUN = { list, i: 0, done: 0, skipped: 0, timer: null }; poolConnectStep();
+}
+function poolConnectStop(msg){ const r = PRUN; if (r && r.timer) clearInterval(r.timer); PRUN = null; const box = $('#pool-run'); box.innerHTML = '';
+  if (r) box.append(el('p', 'hint', msg || ('Stopped. Connected ' + r.done + (r.skipped ? ', skipped ' + r.skipped : '') + '.'))); poolScan(); }
+function poolConnectNext(ok){ const r = PRUN; if (!r) return; if (r.timer) clearInterval(r.timer);
+  const x = r.list[r.i]; api('/api/pool/youtube/close', { profile: String(x.no) }).catch(() => {});
+  if (ok) r.done++; else r.skipped++; r.i++;
+  if (r.i >= r.list.length){ poolConnectStop('All done: ' + r.done + ' spare channel' + (r.done === 1 ? '' : 's') + ' connected and ready to give to campaigns' + (r.skipped ? ', skipped ' + r.skipped : '') + '.'); return; }
+  setTimeout(poolConnectStep, 800); }
+async function poolConnectStep(){
+  const r = PRUN; if (!r) return; const x = r.list[r.i];
+  const box = $('#pool-run'); box.innerHTML = ''; const now = el('div', 'bulk-now');
+  now.append(el('div', 'hint', 'Spare ' + (r.i + 1) + ' of ' + r.list.length + ' \u00b7 connected ' + r.done + (r.skipped ? ' \u00b7 skipped ' + r.skipped : '')));
+  const bar = el('div', 'bulk-bar'); const fill = el('i'); fill.style.width = Math.round(100 * r.i / r.list.length) + '%'; bar.append(fill); now.append(bar);
+  now.append(el('div', 'big', 'Trickster profile ' + x.no + (x.account ? '  \u2014  ' + x.account : '')));
+  const msg = el('p', 'hint', 'Opening Google\u2019s sign-in in that profile... pick the account with the YouTube channel and press Allow (if Google says the app isn\u2019t verified: Advanced, then Go to Clip Engine).'); now.append(msg);
+  const row = el('div', 'row');
+  const go = async () => { try { const j = await api('/api/pool/youtube/connect', { profile: String(x.no) }, 'POST', 120000);
+      if (!j.opened){ msg.textContent = 'Trickster didn\u2019t open the profile. Open profile ' + x.no + ' yourself and paste this link into it:'; const i = el('input', 'mono'); i.value = j.url; i.readOnly = true; i.style.width = '100%'; now.append(i); } }
+    catch (e) { msg.textContent = e.message; } };
+  const again = el('button', 'btn', 'Open again'); again.type = 'button'; again.onclick = () => go();
+  const skip = el('button', 'btn', 'Skip'); skip.type = 'button'; skip.onclick = () => poolConnectNext(false);
+  const stop = el('button', 'btn', 'Stop'); stop.type = 'button'; stop.onclick = () => poolConnectStop();
+  row.append(again, skip, stop); now.append(row); box.append(now); now.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await go();
+  r.timer = setInterval(async () => { if (PRUN !== r) return; let pl; try { pl = await api('/api/pool/youtube', null, 'GET'); } catch (e) { return; }
+    const hit = pl[String(x.no).toLowerCase()];
+    if (hit){ toast('Profile ' + x.no + ' connected: ' + (hit.name || '')); poolConnectNext(true); } }, 3000);
 }
 async function poolGive(no, p, cid, from){
-  try {
-    await api('/api/trickster/link', { campaign: cid, platform: p, profile: String(no) });
-    if (from && !from.via_default) await api('/api/trickster/link', { campaign: from.campaign, platform: p, profile: '' });
-  } catch (e) { toast(e.message); return; }
+  let j;
+  try { j = await api('/api/pool/assign', Object.assign({ campaign: cid, platform: p, profile: String(no) }, from ? { from_campaign: from.campaign } : {})); }
+  catch (e) { toast(e.message); return; }
   const c = (S.campaigns || []).find(z => z.id === cid);
-  toast('Profile ' + no + ' is now ' + (c ? c.name : 'that campaign') + '’s ' + PNAME[p] + '. Use Connect all to connect it for posting.');
-  await loadTrickster(); loadPlatforms(); poolScan();
+  toast('Profile ' + no + ' is now ' + (c ? c.name : 'that campaign') + '\u2019s ' + PNAME[p] + (j.moved_channel ? ', connected and ready to post.' : '. Use Connect all to connect it for posting.'));
+  await loadTrickster(); if (p === 'youtube') await loadYT(); loadPlatforms(); poolScan();
 }
 function poolNew(x, p){
   const nm = (prompt('Name for the new campaign (client):', x.client || x.account || ('Profile ' + x.no)) || '').trim();
@@ -1796,8 +1838,11 @@ function poolNew(x, p){
   const r = new XMLHttpRequest(); r.open('POST', '/api/trickster/import?create=1&name=pool.csv');
   r.onload = async () => { let j = {}; try { j = JSON.parse(r.responseText); } catch (e) {}
     if (r.status !== 200){ toast(j.error || 'Couldn’t make the campaign'); return; }
-    toast('Made campaign ' + nm + ' with profile ' + x.no + ' as its ' + PNAME[p]);
-    try { await refreshCampaigns(); } catch (e) {} await loadTrickster(); loadPlatforms(); poolScan(); };
+    try { await refreshCampaigns(); } catch (e) {}
+    const nc = (S.campaigns || []).find(c => c.name.trim().toLowerCase() === nm.toLowerCase());
+    if (nc && p === 'youtube' && x.yt_spare) await poolGive(x.no, p, nc.id, null);
+    else { await loadTrickster(); loadPlatforms(); poolScan(); }
+    toast('Made campaign ' + nm + ' with profile ' + x.no + ' as its ' + PNAME[p]); };
   r.send(csv);
 }
 function poolDropTarget(node, onDrop){

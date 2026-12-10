@@ -364,3 +364,39 @@ def list_videos(campaign=None, limit: int = 5000) -> dict:
 def delete_video(campaign, video_id: str):
     _service(resolve(campaign)).videos().delete(id=video_id).execute()
 
+
+
+# -- Spare channels: connected while they belong to no campaign yet (key "pool-<Trickster profile>") --
+def pool_key(profile) -> str:
+    return "pool-" + (re.sub(r"[^a-z0-9_-]", "", str(profile).lower())[:30] or "x")
+
+
+def pool_list() -> dict:
+    """{Trickster profile: {"name", "email"}} for every connected spare channel."""
+    n = _names()
+    out = {}
+    for f in TOKEN_DIR.glob("pool-*.json") if TOKEN_DIR.exists() else []:
+        e = n.get(f.stem) or {}
+        out[f.stem[5:]] = {"name": e.get("name"), "email": e.get("email")}
+    return out
+
+
+def move(src, dst) -> None:
+    """Moves a connected channel from one key to another (spare -> campaign, campaign -> campaign or back to spare)."""
+    with _LOCK:
+        a, b = token_path(src), token_path(dst)
+        if not a.exists():
+            raise RuntimeError("That channel isn't connected.")
+        b.parent.mkdir(parents=True, exist_ok=True)
+        if b.exists():
+            b.unlink()
+        a.replace(b)
+        n = _names()
+        e = n.pop(_key(src), None)
+        if e is not None:
+            n[_key(dst)] = e
+        else:
+            n.pop(_key(dst), None)
+        NAMES.write_text(json.dumps(n), encoding="utf-8")
+        _STATES.pop(_key(src), None)
+        _STATES.pop(_key(dst), None)
