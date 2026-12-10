@@ -1589,6 +1589,40 @@ def trickster_open():
     return jsonify(ok=True, profile=d.get("profile_id", prof), no=d.get("no"))
 
 
+@APP.get("/api/trickster/accounts")
+def trickster_accounts():
+    """The account pool: every Trickster profile and which platforms it is signed into, plus which
+    campaign (if any) already uses it for each platform."""
+    try:
+        data = trickster_call("profile-logins", {}, timeout=180)
+    except Exception as e:  # noqa: BLE001
+        msg = str(e)
+        if "Unknown endpoint" in msg:
+            msg = "Your Trickster is too old to list sign-ins. Update Trickster (it updates itself on restart), then scan again."
+        return jsonify(error=msg[:300]), 400
+    accs = DB.get("accounts", {})
+    uses = []  # (campaign id, campaign name, platform or "default", profile ref)
+    for c in campaigns():
+        for plat, ref in ((accs.get(c["id"]) or {}).get("trickster") or {}).items():
+            if ref:
+                uses.append((c["id"], c["name"], plat, str(ref).strip().lower()))
+    out = []
+    for d in data.get("list") or []:
+        keys = {str(d.get("no") or "").lower(), str(d.get("profile_id") or "").lower(), str(d.get("name") or "").lower()} - {""}
+        used = {}
+        for plat in TRICK_PLATFORMS:
+            # a platform-specific link wins over the campaign's general ("default") one, as in trickster_profile()
+            for cid, cname, lp, ref in uses:
+                if ref in keys and (lp == plat or (lp == "default" and plat not in
+                                    ((accs.get(cid) or {}).get("trickster") or {}))):
+                    used[plat] = {"campaign": cid, "name": cname, "via_default": lp == "default"}
+                    break
+        out.append({"no": d.get("no"), "profile_id": d.get("profile_id"), "group": d.get("group"),
+                    "client": d.get("client"), "account": d.get("account"), "is_open": d.get("is_open"),
+                    "logins": d.get("logins") or {}, "used": used})
+    return jsonify(profiles=out)
+
+
 @APP.post("/api/trickster/close")
 def trickster_close():
     """Closes the campaign's profile for that platform (used by Connect all, so 200 clients don't stay open)."""
