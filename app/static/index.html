@@ -422,6 +422,13 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
           <div class="row"><button class="btn" id="sync-go" type="button">Sync now</button><button class="btn" id="sync-out-btn" type="button">Sign out</button></div>
         </div>
       </div>
+      <div class="panel" style="grid-column:1/-1" id="upd-panel">
+        <h2>App updates</h2>
+        <p class="hint">Clip Engine checks for a new version each time it opens and every few hours, and shows a bar at the top when there is one. Press Update and restart there and it downloads and installs it by itself (your clips and settings stay).</p>
+        <div class="row"><button class="go" id="upd-check" type="button">Check for updates</button>
+          <a class="btn" href="https://github.com/rickbesada-netizen/ClipEngine-App2/releases/latest/download/ClipEngineSetup.exe">Download the newest installer</a></div>
+        <p class="hint" id="upd-msg"></p>
+      </div>
       <div class="panel" style="grid-column:1/-1" id="pool-panel">
         <h2>Account pool (from Trickster)</h2>
         <p class="hint">Scan finds every Trickster profile and which platforms it is signed into. <b>Spare</b> = signed in but not used by any campaign yet. Give a spare account to a campaign with its menu, or drag it onto a campaign row below (or onto "New campaign"). After that, use Connect all to let Clip Engine post to it.</p>
@@ -606,6 +613,15 @@ $('#app-update-install').addEventListener('click', async () => {
     toast(e.message);
   }
 });
+$('#upd-check').onclick = async () => {
+  const m = $('#upd-msg'); m.textContent = 'Checking...';
+  let st; try { st = await api('/api/update/check?force=1', undefined, 'GET', 30000); } catch (e) { m.textContent = e.message; return; }
+  if (!st.installed){ m.innerHTML = 'This copy is the stand-alone <b>ClipEngine.exe</b>, which can\u2019t update itself. Install Clip Engine once with <b>Download the newest installer</b> and it updates itself from then on. To keep your clips and settings, first copy the <b>ClipEngine data</b> folder that sits next to this exe into <span class="mono">%LOCALAPPDATA%</span> (paste that into the File Explorer address bar), then run the installer. Signing in under Sync also brings your campaigns and accounts back.'; return; }
+  if (st.error){ m.textContent = st.error; return; }
+  if (st.available){ m.textContent = 'Update available: build ' + st.latest + ' (you have ' + st.build + '). Press Update and restart in the bar at the top.';
+    $('#app-update-message').textContent = 'ClipEngine update available: build ' + st.latest; $('#app-update-banner').hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  else m.textContent = 'You have the newest version (build ' + st.build + ').';
+};
 setTimeout(checkClipEngineUpdate, 2500);
 setInterval(checkClipEngineUpdate, 6 * 60 * 60 * 1000);
 
