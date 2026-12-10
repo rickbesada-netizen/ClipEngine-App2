@@ -1650,6 +1650,26 @@ def pool_youtube_connect():
     return jsonify(ok=True, url=url, opened=opened)
 
 
+@APP.post("/api/pool/open")
+def pool_open():
+    """Opens a Trickster profile (no campaign needed) at a page."""
+    b = request.get_json(force=True) or {}
+    prof = re.sub(r"[^\w .-]", "", str(b.get("profile") or "")).strip()[:60]
+    try:
+        trickster_call("profile-open", {"profile_id": prof, "url": str(b.get("url") or "")[:500]})
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=str(e)[:300]), 400
+    return jsonify(ok=True)
+
+
+@APP.post("/api/pool/youtube/recheck")
+def pool_youtube_recheck():
+    """Asks YouTube again which channel a connected spare has (e.g. after making one)."""
+    prof = re.sub(r"[^\w .-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
+    st = YT.status(YT.pool_key(prof))
+    return jsonify(ok=True, channel=st.get("channel"), no_channel=st.get("no_channel"), error=st.get("error"))
+
+
 @APP.post("/api/pool/youtube/close")
 def pool_youtube_close():
     prof = str((request.get_json(force=True) or {}).get("profile") or "").strip()
