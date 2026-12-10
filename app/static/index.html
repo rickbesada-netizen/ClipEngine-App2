@@ -429,7 +429,7 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
         <div class="bulk" id="bulk">
           <h3>Add many clients at once</h3>
           <ol class="hint">
-            <li><b>Fill in one sheet</b> with a row per client: the client's name, and its Trickster profile NO. (one column for all platforms, or one column per platform). Optional: Hashtags, Footage links. <a href="#" id="bulk-tmpl">Download the template</a></li>
+            <li><b>Fill in one sheet</b> with a row per client: the client's name, and its Trickster profile NO. (one column for all platforms, or one column per platform). Optional: Email (the client's own, used when making their accounts), Hashtags, Footage links. <a href="#" id="bulk-tmpl">Download the template</a></li>
             <li><b>Import it.</b> Clip Engine makes a campaign for every client that isn't here yet and links its Trickster profiles. Importing the same sheet again only adds what's new.
               <div class="row"><button class="go" id="bulk-import" type="button">Import clients from a sheet...</button><span class="hint" id="bulk-msg"></span></div></li>
             <li><b>Connect all.</b> Clip Engine opens each client's sign-in in their Trickster profile, one after another. You just pick the account and press Allow; as soon as it's connected it closes that profile and opens the next client.
@@ -437,6 +437,10 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
                 <label class="hint" style="margin:0"><input type="checkbox" id="bulk-only-trk" checked> only clients with a Trickster profile</label>
                 <label class="hint" style="margin:0" id="bulk-pro-l"><input type="checkbox" id="bulk-pro" checked> first make each Instagram Professional</label>
                 <button class="go" id="bulk-start" type="button">Connect all</button></div></li>
+            <li><b>Create missing accounts.</b> For a client who doesn't have an account on a platform yet, Clip Engine opens that platform's sign-up page in their Trickster profile and shows their name, email and a handle idea to copy. You fill in the sign-up yourself (use the client's own email and phone), type the new @handle, and press Save and next. Then use Connect all above to connect them. Tip: make a few a day, not hundreds at once, and use each new account normally for a few days before posting to it.
+              <div class="row"><select id="mk-plat"><option value="instagram">Instagram</option><option value="tiktok">TikTok</option><option value="youtube">YouTube channel</option><option value="x">X</option><option value="facebook">Facebook Page</option></select>
+                <label class="hint" style="margin:0"><input type="checkbox" id="mk-only-trk" checked> only clients with a Trickster profile</label>
+                <button class="go" id="mk-start" type="button">Create accounts</button></div></li>
           </ol>
           <div id="bulk-run"></div>
         </div>
@@ -1473,7 +1477,7 @@ $('#trk-save').onclick = () => { const body = { port: +$('#trk-port').value || 5
   api('/api/trickster/settings', body).then(r => { $('#trk-msg').textContent = r.message; $('#trk-token').value = ''; loadTrickster(); }).catch(e => toast(e.message)); };
 /* Add many clients at once */
 $('#bulk-tmpl').onclick = e => { e.preventDefault();
-  const csv = 'Client,YouTube profile,Instagram profile,TikTok profile,Hashtags,Footage links\r\nJane Smith Fitness,151,151,151,#fitness #gym,https://drive.google.com/...\r\nAcme Bakery,152,152,152,#bakery,\r\n';
+  const csv = 'Client,Email,YouTube profile,Instagram profile,TikTok profile,X profile,Facebook profile,Hashtags,Footage links\r\nJane Smith Fitness,jane@example.com,151,151,151,151,151,#fitness #gym,https://drive.google.com/...\r\nAcme Bakery,hello@acmebakery.com,152,152,152,152,152,#bakery,\r\n';
   const a = el('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'Clip Engine clients.csv'; a.click(); };
 $('#bulk-import').onclick = () => { const f = el('input'); f.type = 'file'; f.accept = '.csv,.xlsx,.xlsm,.txt';
   f.onchange = () => { const x0 = f.files[0]; if (!x0) return; $('#bulk-msg').textContent = 'Importing...';
@@ -1554,6 +1558,7 @@ function bulkDone(cid, mode){
 function bulkPlat(mode){ return mode === 'youtube' ? 'youtube' : mode === 'tiktok' ? 'tiktok' : 'instagram'; }
 async function bulkRefresh(){ if (BULK.mode === 'youtube') await loadYT(); else if (BULK.mode === 'tiktok') await loadTT(); else await loadMeta(); }
 async function bulkStart(){
+  if (MKR){ toast('Finish or stop Create accounts first'); return; }
   const mode = $('#bulk-plat').value;
   if (mode === 'youtube'){ await loadYT(); if (!YTS || !YTS.has_secret){ toast('Add your Google file first (YouTube panel below)'); needYtSetup('#bulk-run'); return; } }
   else if (mode === 'tiktok'){ await loadTT(); if (!TTS || !TTS.has_app){ toast('Do the one-time TikTok setup first'); $('#tt-setup').open = true; $('#tt-panel').scrollIntoView({ behavior: 'smooth' }); return; } }
@@ -1617,6 +1622,86 @@ function bulkStep(){
     if (bulkDone(c.id, b.mode)) { toast(c.name + ' connected'); bulkNext(true); } }, 3000);
 }
 $('#bulk-start').onclick = bulkStart;
+/* Create missing accounts: opens each client's sign-up page in their Trickster profile; the person fills it in */
+const MK = {
+  instagram: { name: 'Instagram', url: 'https://www.instagram.com/accounts/emailsignup/',
+    tip: 'Sign up with the client’s email, then switch it to Professional (Creator): use the button below. Instagram may ask for a phone number: use the client’s own.',
+    extra: [['Make it Professional', IG_PRO_URL]] },
+  tiktok: { name: 'TikTok', url: 'https://www.tiktok.com/signup',
+    tip: 'Choose "Use phone or email", then the Email tab, and sign up with the client’s email.' },
+  youtube: { name: 'YouTube channel', url: 'https://www.youtube.com/create_channel',
+    tip: 'This makes a channel on the Google account that’s signed in in this profile. No Google account yet? Make one first with the button below.',
+    extra: [['Make a Google account', 'https://accounts.google.com/signup']] },
+  x: { name: 'X', url: 'https://x.com/i/flow/signup',
+    tip: 'Press Create account and use the client’s email instead of a phone.' },
+  facebook: { name: 'Facebook Page', url: 'https://www.facebook.com/pages/create',
+    tip: 'A Page needs a personal Facebook account signed in first. If there isn’t one, make it with the button below, then open the Page creation again. Reels post to the Page.',
+    extra: [['Make a Facebook account', 'https://www.facebook.com/r.php']] }
+};
+let MKR = null;
+const mkHandle = n => (n || '').toLowerCase().normalize('NFKD').replace(/[^\w]/g, '').slice(0, 24);
+function mkEmail(cid){ const l = PL_LINKS[cid] || {}; const y = ((YTS && YTS.campaigns) || []).find(c => c.id === cid);
+  return l.client_email || (y && y.own && y.email) || ''; }
+async function mkStart(){
+  await loadPlatforms();
+  const p = $('#mk-plat').value, only = $('#mk-only-trk').checked;
+  const list = (S.campaigns || []).filter(c => { const st = platState(c.id, p); return !st.on && !st.warn && !st.label && (!only || trkProfile(c.id, p)); });
+  if (!list.length){ toast('Every ' + (only ? 'client with a Trickster profile' : 'client') + ' already has ' + MK[p].name); return; }
+  MKR = { p, list, i: 0, made: 0, skipped: 0 }; mkStep();
+}
+function mkStop(msg){ const r = MKR; MKR = null; loadPlatforms(); const box = $('#bulk-run'); box.innerHTML = '';
+  if (r) box.append(el('p', 'hint', msg || ('Stopped. Made ' + r.made + ', skipped ' + r.skipped + '.'))); }
+function mkNext(made){
+  const r = MKR; if (!r) return; const c = r.list[r.i];
+  if (made) r.made++; else r.skipped++;
+  if (trkProfile(c.id, r.p)) api('/api/trickster/close', { campaign: c.id, platform: r.p }).catch(() => {});
+  r.i++;
+  if (r.i >= r.list.length){ mkStop('All done: made ' + r.made + ' ' + MK[r.p].name + ' account' + (r.made === 1 ? '' : 's') + (r.skipped ? ', skipped ' + r.skipped : '') + '. Now use Connect all to connect them.'); return; }
+  setTimeout(mkStep, 600);
+}
+function mkStep(){
+  const r = MKR; if (!r) return;
+  const c = r.list[r.i], m = MK[r.p], tp = trkProfile(c.id, r.p);
+  const box = $('#bulk-run'); box.innerHTML = ''; const now = el('div', 'bulk-now');
+  now.append(el('div', 'hint', 'Making ' + m.name + ' · client ' + (r.i + 1) + ' of ' + r.list.length + ' · made ' + r.made + (r.skipped ? ' · skipped ' + r.skipped : '')));
+  const bar = el('div', 'bulk-bar'); const fill = el('i'); fill.style.width = Math.round(100 * r.i / r.list.length) + '%'; bar.append(fill); now.append(bar);
+  now.append(el('div', 'big', c.name + (tp ? '  —  Trickster profile ' + tp : '')));
+  now.append(el('p', 'hint', (tp ? 'The ' + m.name + ' sign-up page is opening in that profile. ' : 'This client has no Trickster profile: open the sign-up page in the browser you use for them. ') + m.tip));
+  // Details to copy
+  const em = mkEmail(c.id), hd = mkHandle(c.name);
+  const info = el('div', 'row'); info.style.alignItems = 'center';
+  const emIn = el('input', 'mono'); emIn.type = 'email'; emIn.placeholder = 'Client’s email'; emIn.value = em; emIn.style.minWidth = '220px';
+  const emCp = el('button', 'btn', 'Copy email'); emCp.type = 'button'; emCp.onclick = () => emIn.value && copy(emIn.value);
+  const nmCp = el('button', 'btn', 'Copy name'); nmCp.type = 'button'; nmCp.onclick = () => copy(c.name);
+  const hdCp = el('button', 'btn', 'Copy handle idea: ' + hd); hdCp.type = 'button'; hdCp.onclick = () => copy(hd);
+  info.append(emIn, emCp, nmCp); if (hd) info.append(hdCp); now.append(info);
+  // Open buttons
+  const open = u => tp ? openInTrickster(c.id, r.p, u) : window.open(u, '_blank', 'noopener');
+  const ops = el('div', 'row');
+  const o1 = el('button', 'btn', 'Open ' + m.name + ' sign-up again'); o1.type = 'button'; o1.onclick = () => open(m.url); ops.append(o1);
+  (m.extra || []).forEach(([t, u]) => { const b = el('button', 'btn', t); b.type = 'button'; b.onclick = () => open(u); ops.append(b); });
+  now.append(ops);
+  // Save the new account
+  const sv = el('div', 'row'); sv.style.alignItems = 'center';
+  const hIn = el('input', 'mono'); hIn.placeholder = 'New @handle (or Page name)'; hIn.style.flex = '1'; hIn.style.minWidth = '180px';
+  const save = el('button', 'go', 'Save and next'); save.type = 'button';
+  save.onclick = async () => {
+    const h = hIn.value.trim(); if (!h){ toast('Type the new @handle first (or press Skip)'); return; }
+    const e = emIn.value.trim();
+    try {
+      if (e && e !== em) await api('/api/links', { campaign: c.id, client_email: e });
+      await api('/api/links', Object.assign({ campaign: c.id, platform: r.p, handle: h }, e ? { email: e } : {}));
+    } catch (er) { toast(er.message); return; }
+    toast(c.name + ': ' + m.name + ' saved'); mkNext(true);
+  };
+  hIn.onkeydown = ev => { if (ev.key === 'Enter') save.click(); };
+  const skip = el('button', 'btn', 'Skip this client'); skip.type = 'button'; skip.onclick = () => mkNext(false);
+  const stop = el('button', 'btn', 'Stop'); stop.type = 'button'; stop.onclick = () => mkStop();
+  sv.append(hIn, save, skip, stop); now.append(sv); box.append(now);
+  now.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (tp) open(m.url);
+}
+$('#mk-start').onclick = () => { if (BULK){ toast('Finish or stop Connect all first'); return; } mkStart(); };
 $('#trk-import').onclick = () => $('#trk-file').click();
 $('#trk-file').onchange = e => { const f = e.target.files[0]; if (!f) return; e.target.value = '';
   const x = new XMLHttpRequest(); x.open('POST', '/api/trickster/import?name=' + encodeURIComponent(f.name));

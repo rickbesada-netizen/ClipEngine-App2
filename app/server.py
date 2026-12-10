@@ -1223,6 +1223,19 @@ def links_get():
 def links_set():
     b = request.get_json(force=True) or {}
     plat = b.get("platform")
+    if "client_email" in b:  # the client's own email, used when making their accounts (Create accounts)
+        ce = (b.get("client_email") or "").strip()[:120]
+        if ce and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", ce):
+            return jsonify(error="That doesn't look like an email address."), 400
+        with LOCK:
+            links = DB.setdefault("accounts", {}).setdefault(campaign_by_id(b.get("campaign"))["id"], {}).setdefault("links", {})
+            if ce:
+                links["client_email"] = ce
+            else:
+                links.pop("client_email", None)
+        save_db()
+        if not plat:
+            return jsonify(ok=True)
     if plat not in ("tiktok", "x", "instagram", "facebook", "youtube"):
         return jsonify(error="Unknown platform"), 400
     if "email" in b:  # the email of the account on that platform, typed by hand (TikTok and X have no sign-in here)
@@ -1684,9 +1697,12 @@ def trickster_import():
             clean = lambda v: re.sub(r"[^\w .-]", "", v).strip()[:60]  # noqa: E731
             prof = clean(get(c_prof))
             per = {p_: clean(get(i)) for p_, i in plat_cols.items() if clean(get(i))}
+            cid = by_name.get(get(c_camp).lower()) or by_mail.get(get(c_mail).lower())
+            em = get(c_mail).strip()[:120]
+            if cid and em and re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):  # kept for Create accounts
+                DB.setdefault("accounts", {}).setdefault(cid, {}).setdefault("links", {})["client_email"] = em
             if not prof and not per:
                 continue
-            cid = by_name.get(get(c_camp).lower()) or by_mail.get(get(c_mail).lower())
             if not cid:
                 missed.append(get(c_camp) or get(c_mail))
                 continue
