@@ -448,6 +448,11 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
             <label class="lbl" for="trk-token" style="margin:0">Token</label><input id="trk-token" type="password" class="mono" placeholder="Trickster > API > Copy token" style="flex:1;min-width:180px">
             <button class="btn" id="trk-save" type="button">Save and test</button></div>
           <p class="hint" id="trk-msg"></p>
+          <p class="hint" style="margin-bottom:4px"><b>Trickster 3</b> (optional, works alongside Trickster): in Trickster 3 press <b>Automation API</b>, which copies its token, and paste it here. Its profiles then show in the Account pool, and you can link one by hand by typing <span class="mono">t3:</span> and its profile ID.</p>
+          <div class="row"><label class="lbl" for="trk3-port" style="margin:0">Port</label><input id="trk3-port" type="number" style="width:110px" value="8765">
+            <label class="lbl" for="trk3-token" style="margin:0">Token</label><input id="trk3-token" type="password" class="mono" placeholder="Trickster 3 > Automation API" style="flex:1;min-width:180px">
+            <button class="btn" id="trk3-save" type="button">Save and test</button></div>
+          <p class="hint" id="trk3-msg"></p>
           <div class="row"><input type="file" id="trk-file" accept=".csv,.xlsx,.xlsm,.txt" hidden><button class="btn" id="trk-import" type="button">Import links from a sheet (Excel or CSV)...</button>
             <span class="hint">Columns: Campaign (or the client's Email), Platform (optional), Trickster profile (its NO. or name). One row per campaign, or per platform.</span></div>
         </details>
@@ -1501,12 +1506,15 @@ loadTT();
 /* Trickster links */
 let TRK = { profiles: {} };
 const PURL = { tiktok: 'https://www.tiktok.com/tiktokstudio/upload', instagram: 'https://www.instagram.com/', youtube: 'https://studio.youtube.com', x: 'https://x.com/compose/post', facebook: 'https://www.facebook.com/' };
-async function loadTrickster(){ try { TRK = await api('/api/trickster'); } catch (e) {} $('#trk-port').value = TRK.port || 53200; $('#trk-token').placeholder = TRK.has_token ? 'Saved (paste again to change)' : 'Trickster > API > Copy token'; }
+async function loadTrickster(){ try { TRK = await api('/api/trickster'); } catch (e) {} $('#trk-port').value = TRK.port || 53200; $('#trk-token').placeholder = TRK.has_token ? 'Saved (paste again to change)' : 'Trickster > API > Copy token';
+  $('#trk3-port').value = TRK.t3_port || 8765; $('#trk3-token').placeholder = TRK.has_t3_token ? 'Saved (paste again to change)' : 'Trickster 3 > Automation API'; }
 function trkProfile(cid, p){ const t = (TRK.profiles || {})[cid] || {}; return (p && t[p]) || t.default || ''; }
 function openInTrickster(cid, p, url){
   toast('Opening in Trickster...');
   return api('/api/trickster/open', { campaign: cid, platform: p, url: url || PURL[p] || '' }, 'POST', 120000).then(r => toast('Opened in Trickster profile ' + (r.no || r.profile))).catch(e => toast(e.message));
 }
+$('#trk3-save').onclick = () => { const body = { app: 't3', port: +$('#trk3-port').value || 8765 }; if ($('#trk3-token').value.trim()) body.token = $('#trk3-token').value.trim();
+  api('/api/trickster/settings', body).then(r => { $('#trk3-msg').textContent = r.message; $('#trk3-token').value = ''; loadTrickster(); }).catch(e => toast(e.message)); };
 $('#trk-save').onclick = () => { const body = { port: +$('#trk-port').value || 53200 }; if ($('#trk-token').value.trim()) body.token = $('#trk-token').value.trim();
   api('/api/trickster/settings', body).then(r => { $('#trk-msg').textContent = r.message; $('#trk-token').value = ''; loadTrickster(); }).catch(e => toast(e.message)); };
 /* Add many clients at once */
@@ -1737,13 +1745,17 @@ function mkStep(){
 }
 /* Account pool: Trickster profiles and the platforms they're signed into */
 let POOL = null, POOL_P = 'youtube';
+const poolKey = no => String(no).toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 30);
+const poolLabel = x => x.app === 'Trickster 3' ? 'Trickster 3 \u00b7 ' + (x.name || x.profile_id)
+  : 'Profile ' + x.no + (x.name && String(x.name) !== String(x.no) ? ' \u00b7 ' + x.name : (x.profile_id && String(x.profile_id) !== String(x.no) ? ' \u00b7 ' + x.profile_id : ''));
 const POOL_COL = { youtube: 'YouTube profile', tiktok: 'TikTok profile', instagram: 'Instagram profile', x: 'X profile', facebook: 'Facebook profile' };
 async function poolScan(){
   $('#pool-msg').textContent = 'Scanning Trickster profiles and their cloud logins (only which sites they’re signed into). The first scan can take a few minutes...';
   let res;
   try { res = await api('/api/trickster/accounts', null, 'GET', 960000); POOL = res.profiles || []; }
   catch (e) { $('#pool-msg').textContent = ''; toast(e.message); return; }
-  $('#pool-msg').textContent = 'Found ' + POOL.length + ' profiles' + (res.cloud_checked ? ', ' + res.cloud_checked + ' with logins saved in Trickster\u2019s cloud' : '') + '.' + (res.cloud_error ? ' ' + res.cloud_error : '');
+  const n3 = POOL.filter(x => x.app === 'Trickster 3').length;
+  $('#pool-msg').textContent = 'Found ' + POOL.length + ' profiles' + (n3 ? ' (' + (POOL.length - n3) + ' in Trickster, ' + n3 + ' in Trickster 3)' : '') + '.' + (res.note ? ' ' + res.note : '');
   poolRender();
 }
 function poolRender(){
@@ -1760,7 +1772,7 @@ function poolRender(){
   if (!signed.length) list.append(el('p', 'hint', 'No Trickster profile is signed into ' + PNAME[p] + ' yet.'));
   signed.forEach(x => {
     const u = x.used[p], card = el('div', 'pool-card' + (u ? '' : ' spare'));
-    card.append(el('div', 'no', 'Profile ' + x.no + (x.profile_id && String(x.profile_id) !== String(x.no) ? ' · ' + x.profile_id : '') + (x.is_open ? ' (open)' : '')));
+    card.append(el('div', 'no', poolLabel(x) + (x.is_open ? ' (open)' : '')));
     const who = [x.account, x.client, x.group].filter(Boolean).join(' · ');
     if (who) card.append(el('div', 'hint', who));
     if ((x.cloud_only || []).includes(p)) card.append(el('div', 'hint', 'Signed in on Trickster\u2019s cloud copy (comes back when the profile opens)'));
@@ -1818,7 +1830,7 @@ async function poolConnectStep(){
   const box = $('#pool-run'); box.innerHTML = ''; const now = el('div', 'bulk-now');
   now.append(el('div', 'hint', 'Spare ' + (r.i + 1) + ' of ' + r.list.length + ' \u00b7 connected ' + r.done + (r.skipped ? ' \u00b7 skipped ' + r.skipped : '')));
   const bar = el('div', 'bulk-bar'); const fill = el('i'); fill.style.width = Math.round(100 * r.i / r.list.length) + '%'; bar.append(fill); now.append(bar);
-  now.append(el('div', 'big', 'Trickster profile ' + x.no + (x.account ? '  \u2014  ' + x.account : '')));
+  now.append(el('div', 'big', poolLabel(x) + (x.account ? '  \u2014  ' + x.account : '')));
   const msg = el('p', 'hint', 'Opening Google\u2019s sign-in in that profile... pick the account with the YouTube channel and press Allow (if Google says the app isn\u2019t verified: Advanced, then Go to Clip Engine).'); now.append(msg);
   const row = el('div', 'row');
   const go = async () => { try { const j = await api('/api/pool/youtube/connect', { profile: String(x.no) }, 'POST', 120000);
@@ -1830,7 +1842,7 @@ async function poolConnectStep(){
   row.append(again, skip, stop); now.append(row); box.append(now); now.scrollIntoView({ behavior: 'smooth', block: 'center' });
   await go();
   r.timer = setInterval(async () => { if (PRUN !== r) return; let pl; try { pl = await api('/api/pool/youtube', null, 'GET'); } catch (e) { return; }
-    const hit = pl[String(x.no).toLowerCase()];
+    const hit = pl[poolKey(x.no)];
     if (hit){ toast('Profile ' + x.no + ' connected: ' + (hit.name || '')); poolConnectNext(true); } }, 3000);
 }
 async function poolGive(no, p, cid, from){
@@ -1842,7 +1854,7 @@ async function poolGive(no, p, cid, from){
   await loadTrickster(); if (p === 'youtube') await loadYT(); loadPlatforms(); poolScan();
 }
 function poolNew(x, p){
-  const nm = (prompt('Name for the new campaign (client):', x.client || x.account || ('Profile ' + x.no)) || '').trim();
+  const nm = (prompt('Name for the new campaign (client):', x.client || x.account || (x.app === 'Trickster 3' ? x.name : '') || ('Profile ' + x.no)) || '').trim();
   if (!nm) return;
   if ((S.campaigns || []).some(c => c.name.trim().toLowerCase() === nm.toLowerCase())){ toast('There’s already a campaign called ' + nm + '. Pick it from the menu instead.'); return; }
   const q = v => '"' + String(v).replace(/"/g, '""') + '"';

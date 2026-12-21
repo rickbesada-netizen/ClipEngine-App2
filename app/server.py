@@ -1503,13 +1503,47 @@ def trickster_profile(cid: str, platform: str | None = None) -> str:
     return str((platform and t.get(platform)) or t.get("default") or "").strip()
 
 
-def trickster_call(action: str, body: dict, timeout: int = 90) -> dict:
+T3_PREFIX = "t3:"  # a profile reference starting with this is a Trickster 3 profile ID; anything else is Trickster 2
+
+
+def is_t3(ref) -> bool:
+    return str(ref or "").strip().lower().startswith(T3_PREFIX)
+
+
+def trickster_call(action: str, body: dict, timeout: int = 90, target: str | None = None) -> dict:
+    """Calls Trickster 2, or Trickster 3 when target is "t3" or the body's profile_id is a "t3:" reference.
+    Both answer the same /api/v2/<action> requests."""
     import urllib.error
     import urllib.request
     st = DB["settings"]
-    port = int(st.get("trickster_port") or 53200)
+    body = dict(body)
+    if target is None and is_t3(body.get("profile_id")):
+        target = "t3"
+    if target == "t3":
+        if is_t3(body.get("profile_id")):
+            body["profile_id"] = str(body["profile_id"]).strip()[len(T3_PREFIX):]
+        port, token, app_name = int(st.get("trickster3_port") or 8765), st.get("trickster3_token") or "", "Trickster 3"
+    else:
+        port, token, app_name = int(st.get("trickster_port") or 53200), st.get("trickster_token") or "", "Trickster"
     req = urllib.request.Request(f"http://127.0.0.1:{port}/api/v2/{action}", data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {st.get('trickster_token') or ''}"})
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    try:
+        return _trickster_send(req, timeout, port, app_name)
+    except RuntimeError as e:
+        if app_name == "Trickster 3":
+            msg = str(e).replace("Trickster isn't answering", "Trickster 3 isn't answering").replace(
+                "Open Trickster on this laptop and turn on its API (API panel)", "Open Trickster 3 and press Automation API").replace(
+                "Trickster refused the token. In Trickster open the API panel, press Copy token, and paste it in Clip Engine "
+                "(Settings > Accounts per campaign > Trickster).",
+                "Trickster 3 refused the token. In Trickster 3 press Automation API (it copies the token) and paste it in "
+                "Clip Engine (Settings > Trickster 3).").replace("Trickster: ", "Trickster 3: ")
+            raise RuntimeError(msg) from None
+        raise
+
+
+def _trickster_send(req, timeout, port, app_name) -> dict:
+    import urllib.error
+    import urllib.request
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read() or b"{}")
@@ -1527,6 +1561,8 @@ def trickster_call(action: str, body: dict, timeout: int = 90) -> dict:
         raise RuntimeError(f"Trickster isn't answering on port {port}. Open Trickster on this laptop and turn on its API "
                            "(API panel), then try again.") from None
     err = (data.get("error") or {}) if isinstance(data, dict) else {}
+    if isinstance(err, str):  # an app without the /api/v2 routes (e.g. an old Trickster 3)
+        raise RuntimeError("Trickster: Unknown endpoint" if "not found" in err.lower() else f"Trickster: {err}")
     if err.get("code") not in (0, None):
         raise RuntimeError(f"Trickster: {err.get('message') or 'error'}")
     return data.get("data") or {}
@@ -1537,21 +1573,25 @@ def trickster_get():
     st = DB["settings"]
     accs = DB.get("accounts", {})
     return jsonify(port=int(st.get("trickster_port") or 53200), has_token=bool(st.get("trickster_token")),
+                   t3_port=int(st.get("trickster3_port") or 8765), has_t3_token=bool(st.get("trickster3_token")),
                    profiles={c["id"]: (accs.get(c["id"]) or {}).get("trickster", {}) for c in campaigns()})
 
 
 @APP.post("/api/trickster/settings")
 def trickster_settings():
     b = request.get_json(force=True) or {}
+    t3 = b.get("app") == "t3"
+    key = "trickster3_" if t3 else "trickster_"
     with LOCK:
         if "token" in b:
-            DB["settings"]["trickster_token"] = str(b["token"]).strip()
+            DB["settings"][key + "token"] = str(b["token"]).strip()
         if b.get("port"):
-            DB["settings"]["trickster_port"] = int(b["port"])
+            DB["settings"][key + "port"] = int(b["port"])
     save_db()
     try:
-        info = trickster_call("ping", {}, timeout=8)
-        return jsonify(ok=True, message=f"Connected to Trickster ({info.get('profiles', '?')} profiles).")
+        info = trickster_call("ping", {}, timeout=8, target="t3" if t3 else None)
+        return jsonify(ok=True, message=f"Connected to {'Trickster 3' if t3 else 'Trickster'} ({info.get('profiles', '?')} profiles)."
+                       + (" Its profiles show in the Account pool; type t3: before a Trickster 3 profile ID to link one by hand." if t3 else ""))
     except Exception as e:  # noqa: BLE001
         return jsonify(ok=False, message=str(e))
 
@@ -1562,7 +1602,7 @@ def trickster_link():
     plat = b.get("platform") or "default"
     if plat not in TRICK_PLATFORMS + ("default",):
         return jsonify(error="Unknown platform"), 400
-    prof = re.sub(r"[^\w .-]", "", str(b.get("profile") or "")).strip()[:60]
+    prof = re.sub(r"[^\w .:-]", "", str(b.get("profile") or "")).strip()[:60]
     with LOCK:
         t = DB.setdefault("accounts", {}).setdefault(campaign_by_id(b.get("campaign"))["id"], {}).setdefault("trickster", {})
         if prof:
@@ -1594,13 +1634,33 @@ def trickster_open():
 def trickster_accounts():
     """The account pool: every Trickster profile and which platforms it is signed into, plus which
     campaign (if any) already uses it for each platform."""
-    try:
-        data = trickster_call("profile-logins", {}, timeout=900)
-    except Exception as e:  # noqa: BLE001
-        msg = str(e)
-        if "Unknown endpoint" in msg:
-            msg = "Your Trickster is too old to list sign-ins. Update Trickster (it updates itself on restart), then scan again."
-        return jsonify(error=msg[:300]), 400
+    st = DB["settings"]
+    lists, notes = [], []
+    for target, label, has in ((None, "Trickster", st.get("trickster_token")), ("t3", "Trickster 3", st.get("trickster3_token"))):
+        if not has:
+            continue
+        try:
+            got = trickster_call("profile-logins", {}, timeout=900, target=target)
+        except Exception as e:  # noqa: BLE001
+            msg = str(e)
+            if "Unknown endpoint" in msg:
+                msg = f"Your {label} is too old to list sign-ins. Update {label} (it updates itself on restart), then scan again."
+            notes.append(msg[:300])
+            continue
+        for d in got.get("list") or []:
+            if target == "t3":
+                d = dict(d, no=T3_PREFIX + str(d.get("profile_id") or d.get("no")), app="Trickster 3")
+            lists.append(d)
+        if got.get("cloud_error"):
+            notes.append(got["cloud_error"])
+        data_cloud = got.get("cloud_checked")
+        if data_cloud:
+            notes.append(f"{data_cloud} {label} profiles with logins saved in its cloud.")
+    if not lists and notes:
+        return jsonify(error=" ".join(notes)[:400]), 400
+    if not st.get("trickster_token") and not st.get("trickster3_token"):
+        return jsonify(error="Connect Trickster or Trickster 3 first (their boxes below)."), 400
+    data = {"list": lists}
     accs = DB.get("accounts", {})
     uses = []  # (campaign id, campaign name, platform or "default", profile ref)
     for c in campaigns():
@@ -1609,7 +1669,10 @@ def trickster_accounts():
                 uses.append((c["id"], c["name"], plat, str(ref).strip().lower()))
     out = []
     for d in data.get("list") or []:
-        keys = {str(d.get("no") or "").lower(), str(d.get("profile_id") or "").lower(), str(d.get("name") or "").lower()} - {""}
+        if d.get("app") == "Trickster 3":
+            keys = {str(d.get("no")).lower()}
+        else:
+            keys = {str(d.get("no") or "").lower(), str(d.get("profile_id") or "").lower(), str(d.get("name") or "").lower()} - {""}
         used = {}
         for plat in TRICK_PLATFORMS:
             # a platform-specific link wins over the campaign's general ("default") one, as in trickster_profile()
@@ -1618,13 +1681,15 @@ def trickster_accounts():
                                     ((accs.get(cid) or {}).get("trickster") or {}))):
                     used[plat] = {"campaign": cid, "name": cname, "via_default": lp == "default"}
                     break
-        out.append({"no": d.get("no"), "profile_id": d.get("profile_id"), "group": d.get("group"),
+        out.append({"no": d.get("no"), "profile_id": d.get("profile_id"), "group": d.get("group"), "name": d.get("name"),
+                    "app": d.get("app") or "Trickster",
                     "client": d.get("client"), "account": d.get("account"), "is_open": d.get("is_open"),
                     "logins": d.get("logins") or {}, "used": used, "cloud_only": d.get("cloud_only") or []})
     pool = YT.pool_list()
     for x in out:
-        x["yt_spare"] = pool.get(str(x["no"]).lower()) or pool.get(str(x["profile_id"] or "").lower())
-    return jsonify(profiles=out, cloud_checked=data.get("cloud_checked"), cloud_error=data.get("cloud_error"))
+        x["yt_spare"] = pool.get(YT.pool_key(x["no"])[5:]) or (
+            None if x["app"] == "Trickster 3" else pool.get(YT.pool_key(x["profile_id"] or "")[5:]))
+    return jsonify(profiles=out, note=" ".join(notes)[:500])
 
 
 @APP.get("/api/pool/youtube")
@@ -1635,7 +1700,7 @@ def pool_youtube():
 @APP.post("/api/pool/youtube/connect")
 def pool_youtube_connect():
     """Starts connecting a spare channel (a Trickster profile no campaign uses yet) and opens the sign-in in it."""
-    prof = re.sub(r"[^\w .-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
+    prof = re.sub(r"[^\w .:-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
     if not prof:
         return jsonify(error="Which Trickster profile?"), 400
     try:
@@ -1654,7 +1719,7 @@ def pool_youtube_connect():
 def pool_open():
     """Opens a Trickster profile (no campaign needed) at a page."""
     b = request.get_json(force=True) or {}
-    prof = re.sub(r"[^\w .-]", "", str(b.get("profile") or "")).strip()[:60]
+    prof = re.sub(r"[^\w .:-]", "", str(b.get("profile") or "")).strip()[:60]
     try:
         trickster_call("profile-open", {"profile_id": prof, "url": str(b.get("url") or "")[:500]})
     except Exception as e:  # noqa: BLE001
@@ -1665,7 +1730,7 @@ def pool_open():
 @APP.post("/api/pool/youtube/recheck")
 def pool_youtube_recheck():
     """Asks YouTube again which channel a connected spare has (e.g. after making one)."""
-    prof = re.sub(r"[^\w .-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
+    prof = re.sub(r"[^\w .:-]", "", str((request.get_json(force=True) or {}).get("profile") or "")).strip()[:60]
     st = YT.status(YT.pool_key(prof))
     return jsonify(ok=True, channel=st.get("channel"), no_channel=st.get("no_channel"), error=st.get("error"))
 
@@ -1686,7 +1751,7 @@ def pool_assign():
     from the spare pool, or from the campaign that had it (from_campaign). A channel the campaign already had
     goes back to the spare pool under its own profile."""
     b = request.get_json(force=True) or {}
-    plat, prof = b.get("platform"), re.sub(r"[^\w .-]", "", str(b.get("profile") or "")).strip()[:60]
+    plat, prof = b.get("platform"), re.sub(r"[^\w .:-]", "", str(b.get("profile") or "")).strip()[:60]
     if plat not in TRICK_PLATFORMS or not prof:
         return jsonify(error="Unknown platform or profile"), 400
     cid = campaign_by_id(b.get("campaign"))["id"]
@@ -1822,7 +1887,7 @@ def trickster_import():
     with LOCK:
         for r in rows[1:]:
             get = lambda i: r[i] if i is not None and i < len(r) else ""  # noqa: E731
-            clean = lambda v: re.sub(r"[^\w .-]", "", v).strip()[:60]  # noqa: E731
+            clean = lambda v: re.sub(r"[^\w .:-]", "", v).strip()[:60]  # noqa: E731
             prof = clean(get(c_prof))
             per = {p_: clean(get(i)) for p_, i in plat_cols.items() if clean(get(i))}
             cid = by_name.get(get(c_camp).lower()) or by_mail.get(get(c_mail).lower())
