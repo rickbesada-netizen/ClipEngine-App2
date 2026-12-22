@@ -1577,6 +1577,42 @@ def trickster_get():
                    profiles={c["id"]: (accs.get(c["id"]) or {}).get("trickster", {}) for c in campaigns()})
 
 
+@APP.get("/api/trickster/profiles")
+def trickster_profiles():
+    """Every profile in Trickster 2 and Trickster 3, for the profile pickers. Each app that isn't
+    running (or has no token saved) is just left out, with a note."""
+    st = DB["settings"]
+    out, notes = [], []
+    for target, label, has in ((None, "Trickster 2", st.get("trickster_token")), ("t3", "Trickster 3", st.get("trickster3_token"))):
+        if not has:
+            continue
+        try:
+            rows, page = [], 1
+            while True:
+                got = trickster_call("profile-list", {"page": page, "limit": 1000}, timeout=20, target=target)
+                batch = got.get("list") or []
+                rows += batch
+                if not batch or len(rows) >= int(got.get("total") or 0) or page >= 20 or target == "t3":
+                    break
+                page += 1
+        except Exception as e:  # noqa: BLE001
+            notes.append(str(e)[:200])
+            continue
+        for d in rows:
+            if target == "t3":
+                ref = T3_PREFIX + str(d.get("profile_id") or "")
+            else:
+                ref = str(d.get("no") or d.get("profile_id") or "")
+            if not ref or ref == T3_PREFIX:
+                continue
+            bits = [str(d.get("name") or d.get("profile_id") or "")]
+            if d.get("client"):
+                bits.append(str(d["client"]))
+            bits.append(label)
+            out.append({"ref": ref, "label": " · ".join(b for b in bits if b), "app": label})
+    return jsonify(profiles=out, notes=notes)
+
+
 @APP.post("/api/trickster/settings")
 def trickster_settings():
     b = request.get_json(force=True) or {}

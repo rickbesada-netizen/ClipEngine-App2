@@ -1506,7 +1506,24 @@ loadTT();
 /* Trickster links */
 let TRK = { profiles: {} };
 const PURL = { tiktok: 'https://www.tiktok.com/tiktokstudio/upload', instagram: 'https://www.instagram.com/', youtube: 'https://studio.youtube.com', x: 'https://x.com/compose/post', facebook: 'https://www.facebook.com/' };
-async function loadTrickster(){ try { TRK = await api('/api/trickster'); } catch (e) {} $('#trk-port').value = TRK.port || 53200; $('#trk-token').placeholder = TRK.has_token ? 'Saved (paste again to change)' : 'Trickster > API > Copy token';
+/* one list of every Trickster 2 and Trickster 3 profile, shared by all the profile boxes (type to search, or pick) */
+let TRK_LIST = null;
+function loadTrickProfiles(force){
+  if (TRK_LIST && !force) return TRK_LIST;
+  let dl = document.getElementById('trk-profiles'); if (!dl){ dl = document.createElement('datalist'); dl.id = 'trk-profiles'; document.body.append(dl); }
+  TRK_LIST = api('/api/trickster/profiles').then(r => {
+    dl.replaceChildren(...(r.profiles || []).map(x => { const o = document.createElement('option'); o.value = x.ref; o.label = x.label; o.textContent = x.label; return o; }));
+    return r;
+  }).catch(() => { TRK_LIST = null; return { profiles: [] }; });
+  return TRK_LIST;
+}
+function trkPicker(input){
+  input.setAttribute('list', 'trk-profiles'); input.autocomplete = 'off';
+  input.title = 'Pick a profile from Trickster 2 or Trickster 3, or type its NO. or name';
+  input.addEventListener('focus', () => loadTrickProfiles());
+  return input;
+}
+async function loadTrickster(){ loadTrickProfiles(true); try { TRK = await api('/api/trickster'); } catch (e) {} $('#trk-port').value = TRK.port || 53200; $('#trk-token').placeholder = TRK.has_token ? 'Saved (paste again to change)' : 'Trickster > API > Copy token';
   $('#trk3-port').value = TRK.t3_port || 8765; $('#trk3-token').placeholder = TRK.has_t3_token ? 'Saved (paste again to change)' : 'Trickster 3 > Automation API'; }
 function trkProfile(cid, p){ const t = (TRK.profiles || {})[cid] || {}; return (p && t[p]) || t.default || ''; }
 function openInTrickster(cid, p, url){
@@ -1933,7 +1950,7 @@ async function loadPlatforms(){
     });
     row.append(icons);
     const tw = el('label', 'trk-cell'); tw.append(el('span', 'hint', 'Trickster profile'));
-    const ti = el('input', 'mono'); ti.value = ((TRK.profiles || {})[c.id] || {}).default || ''; ti.placeholder = 'NO. or name'; ti.style.width = '110px';
+    const ti = el('input', 'mono'); ti.value = ((TRK.profiles || {})[c.id] || {}).default || ''; ti.placeholder = 'Pick or type'; ti.style.width = '150px'; trkPicker(ti);
     ti.onchange = () => api('/api/trickster/link', { campaign: c.id, platform: 'default', profile: ti.value }).then(() => { toast('Saved'); loadTrickster().then(loadPlatforms); });
     tw.append(ti); row.append(tw); g.append(row);
     poolDropTarget(row, d => { const c2 = c; const x = (POOL || []).find(z => String(z.no) === String(d.no));
@@ -2020,7 +2037,7 @@ function platDetail(c, p){
   }
   const tr = el('div', 'row trk-row'); tr.append(el('span', 'lbl', 'Trickster profile for ' + PNAME[p]));
   const own = (((TRK.profiles || {})[c.id] || {})[p]) || '';
-  const tin = el('input', 'mono'); tin.value = own; tin.placeholder = trkProfile(c.id) ? 'same as campaign (' + trkProfile(c.id) + ')' : 'NO. or name'; tin.style.width = '200px';
+  const tin = el('input', 'mono'); tin.value = own; tin.placeholder = trkProfile(c.id) ? 'same as campaign (' + trkProfile(c.id) + ')' : 'Pick or type'; tin.style.width = '260px'; trkPicker(tin);
   tin.onchange = () => api('/api/trickster/link', { campaign: c.id, platform: p, profile: tin.value }).then(() => { toast('Saved'); loadTrickster(); });
   tr.append(tin);
   const ob = el('button', 'btn', 'Open ' + PNAME[p] + ' in Trickster'); ob.type = 'button'; ob.onclick = () => openInTrickster(c.id, p); tr.append(ob);
