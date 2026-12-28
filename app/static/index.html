@@ -424,8 +424,9 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       </div>
       <div class="panel" style="grid-column:1/-1" id="upd-panel">
         <h2>App updates</h2>
-        <p class="hint">Clip Engine checks for a new version each time it opens and every few hours, and shows a bar at the top when there is one. Press Update and restart there and it downloads and installs it by itself (your clips and settings stay).</p>
-        <div class="row"><button class="go" id="upd-check" type="button">Check for updates</button>
+        <p class="hint">Clip Engine checks for a new version every 20 minutes. With automatic updates on, it installs the new version by itself as soon as no clips are being made or uploaded, and this page reloads on its own after about a minute. Your clips and settings stay. Works for both the installed and the stand-alone ClipEngine.exe.</p>
+        <div class="row"><label class="hint" style="margin:0"><input type="checkbox" id="upd-auto" checked> Update automatically (recommended)</label></div>
+        <div class="row"><button class="go" id="upd-check" type="button">Check for updates now</button>
           <a class="btn" href="https://github.com/rickbesada-netizen/ClipEngine-App2/releases/latest/download/ClipEngineSetup.exe">Download the newest installer</a></div>
         <p class="hint" id="upd-msg"></p>
       </div>
@@ -582,9 +583,12 @@ async function checkClipEngineUpdate() {
   updateChecking = true;
   try {
     const st = await api('/api/update/check', undefined, 'GET', 20000);
+    if ($('#upd-auto')) $('#upd-auto').checked = st.auto !== false;
     if (st.installed && st.available) {
       $('#app-update-message').textContent = 'ClipEngine update available: build ' + st.latest;
       $('#app-update-banner').hidden = false;
+      if (st.auto !== false && !st.busy) startClipEngineUpdate();  // no clicks needed
+      else if (st.busy) $('#app-update-progress').textContent = 'Installs by itself when the current clips finish.';
     }
   } catch (e) {
     // Offline or GitHub unavailable: ClipEngine remains fully usable.
@@ -595,9 +599,10 @@ async function checkClipEngineUpdate() {
 $('#app-update-dismiss').addEventListener('click', () => {
   $('#app-update-banner').hidden = true;
 });
-$('#app-update-install').addEventListener('click', async () => {
+$('#app-update-install').addEventListener('click', () => startClipEngineUpdate());
+async function startClipEngineUpdate() {
   if (updateInProgress) return;
-  if (!confirm('Download and install the new ClipEngine version now? Close any ongoing editing jobs first. Your clips and settings will be preserved.')) return;
+  $('#app-update-banner').hidden = false;
   try {
     await api('/api/update/install', {}, 'POST', 20000);
     updateInProgress = true;
@@ -623,20 +628,36 @@ $('#app-update-install').addEventListener('click', async () => {
       }
     }, 1500);
   } catch (e) {
-    toast(e.message);
+    if (!/already running/i.test(e.message)) toast(e.message);
   }
-});
+}
 $('#upd-check').onclick = async () => {
   const m = $('#upd-msg'); m.textContent = 'Checking...';
   let st; try { st = await api('/api/update/check?force=1', undefined, 'GET', 30000); } catch (e) { m.textContent = e.message; return; }
-  if (!st.installed){ m.innerHTML = 'This copy is the stand-alone <b>ClipEngine.exe</b>, which can\u2019t update itself. Install Clip Engine once with <b>Download the newest installer</b> and it updates itself from then on. To keep your clips and settings, first copy the <b>ClipEngine data</b> folder that sits next to this exe into <span class="mono">%LOCALAPPDATA%</span> (paste that into the File Explorer address bar), then run the installer. Signing in under Sync also brings your campaigns and accounts back.'; return; }
+  if (!st.installed){ m.textContent = 'This copy (a developer copy) can\u2019t update itself. Download the newest installer above.'; return; }
   if (st.error){ m.textContent = st.error; return; }
-  if (st.available){ m.textContent = 'Update available: build ' + st.latest + ' (you have ' + st.build + '). Press Update and restart in the bar at the top.';
-    $('#app-update-message').textContent = 'ClipEngine update available: build ' + st.latest; $('#app-update-banner').hidden = false; window.scrollTo({ top: 0, behavior: 'smooth' }); }
-  else m.textContent = 'You have the newest version (build ' + st.build + ').';
+  if (!st.available){ m.textContent = 'You have the newest version (build ' + st.build + ').'; return; }
+  if (st.busy){ m.textContent = 'Build ' + st.latest + ' is ready. It installs by itself as soon as the clips being made or uploaded finish.'; return; }
+  m.textContent = 'Installing build ' + st.latest + '... this page reloads by itself in about a minute.';
+  startClipEngineUpdate(false);
 };
+$('#upd-auto').onchange = () => api('/api/settings', { settings: { auto_update: $('#upd-auto').checked } }).then(() => toast($('#upd-auto').checked ? 'Updates install by themselves' : 'Updates wait for you')).catch(e => toast(e.message));
+/* Reload this page by itself when Clip Engine restarts on a new version */
+let CE_BUILD = null, CE_DOWN = 0;
+async function ceHeartbeat(){
+  try {
+    const r = await fetch('/api/build', { cache: 'no-store' }); const j = await r.json();
+    if (CE_BUILD === null) CE_BUILD = j.build;
+    if (j.phase === 'downloading' || j.phase === 'installing'){ $('#app-update-message').textContent = 'Updating Clip Engine...'; $('#app-update-progress').textContent = j.phase === 'installing' ? 'Installing, back in about a minute' : 'Downloading the new version'; $('#app-update-install').hidden = true; $('#app-update-dismiss').hidden = true; $('#app-update-banner').hidden = false; }
+    if (j.build !== CE_BUILD || CE_DOWN > 0){ location.reload(); return; }
+  } catch (e) {
+    CE_DOWN++;
+    if (CE_DOWN >= 2){ $('#app-update-message').textContent = 'Clip Engine is restarting (updating)...'; $('#app-update-progress').textContent = 'This page reloads by itself.'; $('#app-update-install').hidden = true; $('#app-update-dismiss').hidden = true; $('#app-update-banner').hidden = false; }
+  }
+}
+setInterval(ceHeartbeat, 5000);
 setTimeout(checkClipEngineUpdate, 2500);
-setInterval(checkClipEngineUpdate, 6 * 60 * 60 * 1000);
+setInterval(checkClipEngineUpdate, 20 * 60 * 1000);
 
 async function copy(text){ try { await navigator.clipboard.writeText(text); toast('Copied'); } catch (e) { toast('Copy failed. Select the text and press Ctrl+C.'); } }
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };

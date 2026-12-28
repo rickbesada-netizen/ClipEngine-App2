@@ -1,6 +1,7 @@
 """Offline release-check tests. These do not download or install anything."""
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import app_updater
@@ -49,3 +50,39 @@ class UpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PortableUpdateTests(unittest.TestCase):
+    def test_release_carries_the_portable_exe(self):
+        r = release(51)
+        r["assets"].append({"name": "ClipEngine.exe", "size": 150_000_000, "digest": "sha256:" + "b" * 64, "state": "uploaded",
+                            "browser_download_url": "https://github.com/rickbesada-netizen/ClipEngine-App2/releases/download/v1.1.51/ClipEngine.exe"})
+        got = app_updater.parse_release(r, 50)
+        self.assertEqual((got["sha256"], got["portable"]["sha256"]), ("a" * 64, "b" * 64))
+
+    def test_release_without_portable_still_updates_installs(self):
+        got = app_updater.parse_release(release(51), 50)
+        self.assertNotIn("portable", got)
+
+    def test_portable_copy_can_update(self):
+        svc = app_updater.UpdateService(50, executable="C:/Users/Example/Downloads/ClipEngine.exe", localappdata="C:/Users/Example/AppData/Local")
+        import sys as _s
+        old = getattr(_s, "frozen", None)
+        _s.frozen = True
+        try:
+            with unittest.mock.patch.object(app_updater, "_is_windows", return_value=True):
+                self.assertTrue(svc.is_portable() and svc.can_update())
+        finally:
+            if old is None:
+                del _s.frozen
+        dev = app_updater.UpdateService("dev", executable="C:/x/ClipEngine.exe")
+        self.assertFalse(dev.can_update())
+
+    def test_portable_start_uses_the_exe_asset(self):
+        svc = app_updater.UpdateService(50, executable="C:/Users/Example/Downloads/ClipEngine.exe", localappdata="C:/L")
+        svc._release = {"build": 51, "url": "setup", "sha256": "a", "size": 2, "portable": {"url": "exe", "sha256": "b", "size": 3}}
+        seen = {}
+        with unittest.mock.patch.object(svc, "can_update", return_value=True), \
+             unittest.mock.patch.object(svc, "_download_install", lambda c: seen.update(c)):
+            self.assertTrue(svc.start()["ok"]); svc._worker.join()
+        self.assertEqual((seen["url"], seen["mode"]), ("exe", "portable"))

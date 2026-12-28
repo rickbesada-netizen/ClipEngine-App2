@@ -59,6 +59,7 @@ UPDATE_SERVICE = app_updater.UpdateService(BUILD)
 
 
 DEFAULT_SETTINGS = {
+    "auto_update": True,
     "clips_per_video": 4, "min_len": 20, "max_len": 45, "layout": "auto", "captions": True,
     "hook_overlay": True, "whisper_model": "base", "max_height": 1080, "cookies_browser": "none",
     "cookies_file": "", "use_ollama": False, "youtube_privacy": "public", "ollama_model": "", "caption_style": {"upper": True, "size": 96},
@@ -871,11 +872,49 @@ def state():
         return jsonify(error=f"Clip Engine hit a problem loading your data: {str(e)[:200]}"), 500
 
 
+def _update_busy() -> bool:
+    """True while clips are being made or uploaded: updating then would interrupt them."""
+    with LOCK:
+        if any(j.get("status") in ("running", "queued") for j in DB.get("jobs", [])):
+            return True
+        return any((c.get("yt_upload") or {}).get("state") == "uploading" for c in DB.get("clips", []))
+
+
+def auto_update_loop():
+    """Checks GitHub every 20 minutes and installs a new version by itself once nothing is running.
+    The open page notices the restart and reloads, so there is nothing to click or download."""
+    time.sleep(60)
+    while True:
+        wait = 20 * 60
+        try:
+            if DB["settings"].get("auto_update", True) and UPDATE_SERVICE.can_update() \
+                    and UPDATE_SERVICE.status().get("phase") not in ("downloading", "installing"):
+                st = UPDATE_SERVICE.check(force=True)
+                if st.get("available"):
+                    if _update_busy():
+                        wait = 2 * 60  # try again soon, once the current jobs finish
+                    else:
+                        print(f"Updating Clip Engine to build {st.get('latest')}", flush=True)
+                        UPDATE_SERVICE.start()
+        except Exception:  # noqa: BLE001  offline or GitHub busy: try again later
+            pass
+        time.sleep(wait)
+
+
+@APP.get("/api/build")
+def build_number():
+    return jsonify(build=BUILD, version=APP_VERSION, phase=UPDATE_SERVICE.status().get("phase"))
+
+
 @APP.get("/api/update/check")
 def update_check():
     """Check GitHub on demand; the browser calls this on launch and periodically."""
     try:
-        return jsonify(UPDATE_SERVICE.check(force=request.args.get("force") == "1"))
+        out = UPDATE_SERVICE.check(force=request.args.get("force") == "1")
+        out["auto"] = bool(DB["settings"].get("auto_update", True))
+        out["portable"] = UPDATE_SERVICE.is_portable()
+        out["busy"] = _update_busy()
+        return jsonify(out)
     except Exception as e:  # offline or rate limited: keep ClipEngine working
         return jsonify(installed=UPDATE_SERVICE.is_installed(), available=False,
                        build=BUILD, error=f"Update check unavailable: {str(e)[:140]}")
@@ -893,10 +932,7 @@ def update_install():
     expected = f"http://127.0.0.1:{RUN_PORT}"
     if origin != expected:
         return jsonify(error="Update requests must come from the local ClipEngine window"), 403
-    with LOCK:
-        busy = any(j.get("status") in ("running", "queued") for j in DB.get("jobs", []))
-        busy = busy or bool(DB.get("clips") and any(c.get("needs_recut") for c in DB["clips"]))
-    if busy:
+    if _update_busy():
         return jsonify(error="Finish or stop all clip jobs before updating. Your clips will be preserved."), 409
     result = UPDATE_SERVICE.start()
     return (jsonify(result), 200) if result["ok"] else (jsonify(error=result["error"]), 409)
@@ -3155,6 +3191,8 @@ if __name__ == "__main__":
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=finder_loop, daemon=True).start()
+    threading.Thread(target=auto_update_loop, daemon=True).start()
+    app_updater.clean_leftovers()
     threading.Thread(target=fix_sworn_clips, daemon=True).start()
     SYNC_WAKE.set()
     url = f"http://127.0.0.1:{port}"
