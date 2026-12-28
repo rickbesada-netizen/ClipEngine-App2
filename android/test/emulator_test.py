@@ -128,7 +128,11 @@ def run():
     clips = call("/api/state")["clips"]
     (out / "clips.json").write_text(json.dumps(clips, indent=1))
     assert clips, "no clips"
-    db = json.loads(adb("exec-out", "run-as", PKG, "sh", "-c", "'cat files/Clip*/db.json'"))
+    for f in adb("shell", f"run-as {PKG} find files -name db.json").splitlines():
+        print("saved data:", f)
+    raw = adb("shell", f"run-as {PKG} cat 'files/ClipEngine data/db.json'")
+    assert raw.startswith("{"), repr(raw[:300])
+    db = json.loads(raw)
     (out / "words.json").write_text(json.dumps(db["clips"][0]["words"]))
     for k, c in enumerate(clips):
         f = out / f"clip{k + 1}.mp4"
