@@ -35,7 +35,7 @@ jobs:
       - name: Build whisper.cpp and QuickJS for the phone
         if: steps.native.outputs.cache-hit != 'true'
         run: |
-          python android/tools/ffmpeg_libs.py ${{ matrix.abi }} android/app/src/main/jniLibs
+          python android/tools/ffmpeg_libs.py ${{ matrix.abi }} android/app/src/main/jniLibs 0.18.1
           android/tools/build_native.sh ${{ matrix.abi }} android/app/src/main/jniLibs
       - name: Trim the Google library to YouTube only
         run: |
@@ -64,7 +64,7 @@ jobs:
       - name: Make a test video (a real face, and computer speech with known words)
         timeout-minutes: 8
         run: |
-          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg espeak-ng
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg espeak-ng tesseract-ocr
           python3 android/test/make_video.py test.mp4
       - name: Let the emulator use hardware acceleration
         run: |

@@ -20,6 +20,8 @@ def adb(*a, text=True, check=True):
 
 def shot(name):
     (out / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", text=False))
+    r = subprocess.run(["tesseract", str(out / f"{name}.png"), "-", "--psm", "11"], capture_output=True, text=True)
+    print(f"[screen {name}]", " / ".join(x.strip() for x in r.stdout.splitlines() if len(x.strip()) > 3)[:900], flush=True)
 
 
 def call(path, body=None, data=None, raw=False):
@@ -118,8 +120,17 @@ def run():
         assert c["faces_found"] > 5, "no faces found"
         assert c["captions"] and len(c["text"].split()) > 15
         for t in (1.5, d / 2):
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf", "scale=360:-2",
-                            str(out / f"clip{k + 1}-{t:.0f}s.jpg")], check=True)
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", str(f), "-frames:v", "1", str(out / f"clip{k + 1}-{t:.0f}s.png")], check=True)
+        # read the burned-in captions back off the video and compare them with what was said
+        said = set(re.findall(r"[a-z]{4,}", c["text"].lower()))
+        read = set()
+        for t in range(2, int(d) - 1, 2):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf",
+                            "crop=1080:420:0:1080,format=gray,lutyuv=y=if(gt(val\\,215)\\,0\\,255)", "cap.png"], check=True)
+            o = subprocess.run(["tesseract", "cap.png", "-", "--psm", "6"], capture_output=True, text=True).stdout.lower()
+            read |= set(re.findall(r"[a-z]{4,}", o))
+        print("   caption words read off the video:", sorted(read & said))
+        assert len(read & said) >= 3, f"captions not visible: {read}"
 
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
     time.sleep(3)
