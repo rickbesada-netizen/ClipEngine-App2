@@ -99,13 +99,21 @@ def run():
     camp = st["campaigns"][0]["id"]
     call("/api/settings", {"settings": {"whisper_model": "tiny"}, "campaign": camp})
     call("/api/jobs", {"urls": [up["path"]], "campaign": camp, "settings": {"clips_per_video": 2, "min_len": 15, "max_len": 30, "layout": "auto"}})
-    t0, seen = time.time(), []
+    t0, seen, killed = time.time(), [], False
     while True:
         j = call("/api/state")["jobs"][-1]
         if not seen or seen[-1] != j["message"]:
             seen.append(j["message"])
             print(f"{time.time() - t0:5.0f}s {j['message']}", flush=True)
-            if "Rendering clip 1" in j["message"]:
+            if "Rendering clip 1" in j["message"] and not killed:
+                # the window's process is closed (as Google Play services updates do): the engine must carry on
+                pid = lambda n: adb("shell", "pidof", n, check=False).strip()  # noqa: E731
+                eng, win = pid(PKG + ":engine"), pid(PKG)
+                adb("shell", "run-as", PKG, "kill", "-9", win)
+                time.sleep(2)
+                assert eng and pid(PKG + ":engine") == eng, "the engine stopped with the window"
+                killed = True
+                print("window closed, engine still running")
                 adb("shell", "input", "keyevent", "HOME")  # work must go on in the background
                 adb("shell", "cmd", "statusbar", "expand-notifications")
                 time.sleep(2)
@@ -163,6 +171,22 @@ def run():
     time.sleep(1)
     tap("Settings")
     shot("6-settings")
+
+    call("/api/jobs", {"urls": [up["path"]], "campaign": camp, "settings": {"clips_per_video": 1, "min_len": 15, "max_len": 30}})
+    time.sleep(6)
+    adb("shell", "run-as", PKG, "kill", "-9", adb("shell", "pidof", PKG + ":engine").strip())
+    time.sleep(3)
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
+    for _ in range(200):
+        time.sleep(2)
+        try:
+            j = call("/api/state")["jobs"][-1]
+        except OSError:
+            continue
+        if j["status"] not in ("queued", "running"):
+            break
+    print("engine killed mid-job ->", j["status"], j["message"], "| resumed:", j.get("resumed"))
+    assert j["status"] == "done" and j.get("resumed")
 
     call("/api/kit/generate", {"campaign": camp, "seed": 3})  # pictures, one from a clip's face
     imgs = call("/api/kit?campaign=" + camp)["images"]

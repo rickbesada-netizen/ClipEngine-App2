@@ -1,7 +1,7 @@
 package au.clipengine.app;
 
 import android.annotation.SuppressLint;
-import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Application;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -43,16 +43,11 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.ConcurrentLinkedQueue;
 
-/** What phone.py asks Android to do. Every method may be called from a background thread. */
+/** What phone.py asks Android to do. Runs in the engine's process; any thread may call it. */
 @SuppressLint("StaticFieldLeak")
 public final class Phone {
     static Application app;
-    static volatile Activity activity;
-    /** Set by phone.py once the page can be opened. */
-    public static volatile String url = "", key = "", failure = "";
-    static final ConcurrentLinkedQueue<String> inbox = new ConcurrentLinkedQueue<>();
     private static final Handler UI = new Handler(Looper.getMainLooper());
 
     private Phone() {}
@@ -61,11 +56,14 @@ public final class Phone {
     public static String cacheDir() { return app.getCacheDir().getAbsolutePath(); }
     public static String nativeDir() { return app.getApplicationInfo().nativeLibraryDir; }
 
-    public static void ready(String u, String k) { key = k; url = u; }
-    public static void failed(String why) { failure = why; }
-
-    /** A link or file someone shared into the app; the page collects it. */
-    public static String nextShared() { return inbox.poll(); }
+    /** True while the Clip Engine window is on screen. */
+    static boolean windowOpen() {
+        List<ActivityManager.RunningAppProcessInfo> all = app.getSystemService(ActivityManager.class).getRunningAppProcesses();
+        if (all != null) for (ActivityManager.RunningAppProcessInfo p : all) {
+            if (p.processName.equals(app.getPackageName()) && p.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return true;
+        }
+        return false;
+    }
 
     // ------------------------------------------------------------ faces and text (ML Kit, on the phone)
     private static FaceDetector faces;
@@ -141,10 +139,7 @@ public final class Phone {
             Intent send = new Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u)
                     .putExtra(Intent.EXTRA_TEXT, caption).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             send.setClipData(ClipData.newRawUri("", u));
-            Activity a = activity;
-            Intent pick = Intent.createChooser(send, "Caption copied. Post clip to…");
-            if (a != null) a.startActivity(pick);
-            else app.startActivity(pick.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            app.startActivity(Intent.createChooser(send, "Caption copied. Post clip to…").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         });
     }
 
@@ -184,7 +179,6 @@ public final class Phone {
     }
 
     public static void signIn(String site) {
-        Activity a = activity;
-        if (a != null) UI.post(() -> a.startActivity(new Intent(a, SignInActivity.class).putExtra("site", site)));
+        UI.post(() -> app.startActivity(new Intent(app, SignInActivity.class).putExtra("site", site).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
     }
 }

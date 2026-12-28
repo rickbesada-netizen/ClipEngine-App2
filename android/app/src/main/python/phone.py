@@ -419,13 +419,6 @@ def routes(key: str):
         Phone.copy(str((request.get_json(force=True) or {}).get("text", "")))
         return jsonify(ok=True)
 
-    @app.post("/api/phone/inbox")
-    def phone_inbox():
-        got = []
-        while (x := Phone.nextShared()) is not None:
-            got.append(str(x))
-        return jsonify(items=got)
-
     @app.post("/api/phone/signin")
     def phone_signin():
         site = (request.get_json(force=True) or {}).get("site")
@@ -444,8 +437,20 @@ def check_ffmpeg():
         print("ffmpeg", kind, len(t.splitlines()), "missing:", [w for w in want if not re.search(rf"\s{w}\s", t)], flush=True)
 
 
+def resume_jobs():
+    """If Android closed the engine in the middle of a video, carry on with it (once, in case that video is the cause)."""
+    for j in S.DB["jobs"]:
+        if j["status"] == "stopped" and "app closed" in j.get("message", "") and not j.get("resumed"):
+            j.update(status="queued", progress=0, message="Carrying on after a restart", resumed=True)
+            S.QUEUE.append(j["id"])
+    if S.QUEUE:
+        S.WAKE.set()
+
+
 def status() -> str:
     """'busy|percent|message' for the notification."""
+    if S is None or not hasattr(S, "DB"):
+        return "0|0|Ready"
     jobs = S.DB["jobs"]
     run = next((j for j in jobs if j["status"] in ("running", "cancelling")), None)
     if run:
@@ -465,8 +470,11 @@ def main():
     import server
     S = server
     patch()
-    key = secrets.token_urlsafe(24)
-    (FILES / "key").write_text(key)
+    kf = FILES / "key"  # kept, so an open window still works if the engine restarts
+    key = kf.read_text() if kf.exists() else ""
+    if len(key) < 30:
+        key = secrets.token_urlsafe(24)
+        kf.write_text(key)
     routes(key)
     port = S.PORT
     while not S._port_free(port) and port < S.PORT + 10:
@@ -474,11 +482,14 @@ def main():
     S.RUN_PORT = port
     if S.DB["settings"].get("whisper_model") not in MODEL_FILES:
         S.DB["settings"]["whisper_model"] = "base"
+    resume_jobs()
     S.start_engine()
     threading.Thread(target=update_ytdlp, daemon=True).start()
     from werkzeug.serving import make_server
     srv = make_server("127.0.0.1", port, S.APP, threaded=True)
-    Phone.ready(f"http://127.0.0.1:{port}", key)
+    tmp = FILES / "ready.tmp"
+    tmp.write_text(f"http://127.0.0.1:{port}\n{key}")
+    tmp.replace(FILES / "ready")
     print(f"Clip Engine {S.APP_VERSION} is running; captions {P.CAN_CAPTION}; whisper {whisper_exe()}", flush=True)
     if not P.CAN_CAPTION:
         check_ffmpeg()

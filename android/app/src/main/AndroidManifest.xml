@@ -43,7 +43,9 @@
 
         <activity android:name=".SignInActivity" android:exported="false" android:theme="@style/SignIn" android:windowSoftInputMode="adjustResize" />
 
-        <service android:name=".EngineService" android:exported="false" android:foregroundServiceType="specialUse">
+        <!-- Its own process: Android can close the window's process (for example when Google Play services updates)
+             without stopping the clips being made -->
+        <service android:name=".EngineService" android:process=":engine" android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Downloads, transcribes and renders video clips the user started, on the phone itself" />
         </service>

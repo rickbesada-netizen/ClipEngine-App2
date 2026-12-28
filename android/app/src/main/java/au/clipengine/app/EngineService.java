@@ -16,6 +16,11 @@ import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+
 /** Keeps Clip Engine alive while clips are being made, also with the screen off or another app open. */
 public class EngineService extends Service {
     private static boolean started;       // the engine runs once per process
@@ -46,7 +51,7 @@ public class EngineService extends Service {
             watch = new Thread(this::watch, "watch");
             watch.start();
         }
-        return START_NOT_STICKY;
+        return START_STICKY;  // if Android ever closes the engine, bring it back and carry on
     }
 
     private void startEngine() {
@@ -54,6 +59,8 @@ public class EngineService extends Service {
             if (started) return;
             started = true;
         }
+        File failure = new File(getFilesDir(), "failure");
+        failure.delete();
         new Thread(() -> {
             try {
                 if (!Python.isStarted()) Python.start(new AndroidPlatform(Phone.app));
@@ -62,7 +69,8 @@ public class EngineService extends Service {
                 m.callAttr("main");
             } catch (Throwable e) {
                 Log.e("ClipEngine", "engine stopped", e);
-                Phone.failed(String.valueOf(e.getMessage()));
+                try { Files.write(failure.toPath(), String.valueOf(e.getMessage()).getBytes(StandardCharsets.UTF_8)); }
+                catch (IOException ignored) { }
             }
         }, "engine").start();
     }
@@ -78,11 +86,11 @@ public class EngineService extends Service {
                 String text = "Ready";
                 int pct = -1;
                 PyObject m = phone;
-                if (m != null && !Phone.url.isEmpty()) {
+                if (m != null) {
                     String[] s = m.callAttr("status").toString().split("\\|", 3);
                     busy = s[0].equals("1");
                     if (busy) { pct = Integer.parseInt(s[1]); text = s[2]; }
-                    else if (wasBusy && Phone.activity == null) {
+                    else if (wasBusy && !Phone.windowOpen()) {
                         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
                         getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, "done").setSmallIcon(R.drawable.ic_note)
                                 .setContentTitle("Clip Engine has finished").setContentText(s[2]).setContentIntent(open).setAutoCancel(true).build());
@@ -94,7 +102,7 @@ public class EngineService extends Service {
                     shown = text + pct;
                     getSystemService(NotificationManager.class).notify(1, note(text, pct));
                 }
-                if (busy || Phone.activity != null) idleSince = System.currentTimeMillis();
+                if (busy || Phone.windowOpen()) idleSince = System.currentTimeMillis();
                 else if (System.currentTimeMillis() - idleSince > 10 * 60_000) { stopSelf(); return; }
             }
         } catch (InterruptedException ignored) {

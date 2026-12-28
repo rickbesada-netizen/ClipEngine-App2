@@ -11,8 +11,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.OpenableColumns;
 import android.webkit.CookieManager;
 import android.webkit.URLUtil;
@@ -23,12 +21,16 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONArray;
+
 import java.io.File;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,13 +39,12 @@ import java.util.regex.Pattern;
 public class MainActivity extends Activity {
     private WebView web;
     private ValueCallback<Uri[]> picking;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private boolean loaded;
+    private static volatile String url = "", key = "";
+    private static final List<String> inbox = Collections.synchronizedList(new ArrayList<>());
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        Phone.activity = this;
         startForegroundService(new Intent(this, EngineService.class));
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
         else if (Build.VERSION.SDK_INT < 29) requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
@@ -60,6 +61,8 @@ public class MainActivity extends Activity {
                 open(r.getUrl());
                 return true;
             }
+            @Override public void onPageFinished(WebView v, String u) { collect(); }
+            @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) { recreate(); return true; }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
@@ -80,7 +83,7 @@ public class MainActivity extends Activity {
         setContentView(web);
         web.loadDataWithBaseURL(null, page("Starting Clip Engine…", "The first start unpacks the video tools and takes up to a minute."), "text/html", "utf-8", null);
         if (state == null) receive(getIntent());
-        waitForEngine();
+        new Thread(this::waitForEngine).start();
     }
 
     private static String page(String title, String text) {
@@ -89,19 +92,39 @@ public class MainActivity extends Activity {
                 + text.replace("&", "&amp;").replace("<", "&lt;") + "</p>";
     }
 
+    /** The engine runs in its own process and writes its address to a file; open the page once it really answers. */
     private void waitForEngine() {
-        if (loaded || isDestroyed()) return;
-        if (!Phone.failure.isEmpty()) {
-            loaded = true;
-            web.loadDataWithBaseURL(null, page("Clip Engine couldn't start", Phone.failure), "text/html", "utf-8", null);
-        } else if (!Phone.url.isEmpty()) {
-            loaded = true;
-            CookieManager.getInstance().setCookie(Phone.url, "ce_key=" + Phone.key + "; Path=/; HttpOnly; SameSite=Strict");
-            web.loadUrl(Phone.url);
-        } else ui.postDelayed(this::waitForEngine, 300);
+        while (!isDestroyed()) {
+            try {
+                File failed = new File(getFilesDir(), "failure"), ready = new File(getFilesDir(), "ready");
+                if (failed.exists()) {
+                    String why = new String(Files.readAllBytes(failed.toPath()), StandardCharsets.UTF_8);
+                    runOnUiThread(() -> { if (web != null) web.loadDataWithBaseURL(null, page("Clip Engine couldn't start", why), "text/html", "utf-8", null); });
+                    return;
+                }
+                if (ready.exists()) {
+                    String[] p = new String(Files.readAllBytes(ready.toPath()), StandardCharsets.UTF_8).split("\n");
+                    HttpURLConnection c = (HttpURLConnection) new URL(p[0] + "/api/build").openConnection();
+                    c.setConnectTimeout(2000);
+                    c.setReadTimeout(5000);
+                    c.setRequestProperty("Cookie", "ce_key=" + p[1]);
+                    if (c.getResponseCode() == 200) {
+                        url = p[0];
+                        key = p[1];
+                        runOnUiThread(() -> {
+                            if (web == null) return;
+                            CookieManager.getInstance().setCookie(url, "ce_key=" + key + "; Path=/; HttpOnly; SameSite=Strict");
+                            web.loadUrl(url + "/");
+                        });
+                        return;
+                    }
+                }
+            } catch (Exception notYet) { /* still starting */ }
+            try { Thread.sleep(300); } catch (InterruptedException e) { return; }
+        }
     }
 
-    private static boolean ours(Uri u) { return !Phone.url.isEmpty() && u.toString().startsWith(Phone.url + "/"); }
+    private static boolean ours(Uri u) { return !url.isEmpty() && u.toString().startsWith(url + "/"); }
 
     private void open(Uri u) {
         String scheme = String.valueOf(u.getScheme());
@@ -110,13 +133,13 @@ public class MainActivity extends Activity {
         catch (ActivityNotFoundException e) { Phone.toast("No app can open that link"); }
     }
 
-    private void download(String url, String disposition, String mime) {
-        if (!ours(Uri.parse(url))) return;
-        String name = URLUtil.guessFileName(url, disposition, mime);
+    private void download(String file, String disposition, String mime) {
+        if (!ours(Uri.parse(file))) return;
+        String name = URLUtil.guessFileName(file, disposition, mime);
         new Thread(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                c.setRequestProperty("Cookie", "ce_key=" + Phone.key);
+                HttpURLConnection c = (HttpURLConnection) new URL(file).openConnection();
+                c.setRequestProperty("Cookie", "ce_key=" + key);
                 boolean image = mime != null && mime.startsWith("image/");
                 try (InputStream in = c.getInputStream()) {
                     Phone.save(in, name, mime, image ? Environment.DIRECTORY_PICTURES : Environment.DIRECTORY_DOWNLOADS, "Clip Engine");
@@ -137,7 +160,7 @@ public class MainActivity extends Activity {
         String text = i.getStringExtra(Intent.EXTRA_TEXT);
         if (files.isEmpty() && text != null) {
             Matcher m = Pattern.compile("https?://\\S+").matcher(text);
-            while (m.find()) Phone.inbox.add(m.group());
+            while (m.find()) inbox.add(m.group());
             collect();
             return;
         }
@@ -152,7 +175,7 @@ public class MainActivity extends Activity {
                     File f = new File(dir, name);
                     for (int k = 2; f.exists(); k++) f = new File(dir, k + " " + name);
                     Files.copy(in, f.toPath());
-                    Phone.inbox.add(f.getPath());
+                    inbox.add(f.getPath());
                 } catch (Exception e) { Phone.toast("Couldn't copy that video: " + e.getMessage()); }
             }
             runOnUiThread(this::collect);
@@ -169,7 +192,12 @@ public class MainActivity extends Activity {
         return n.matches("(?i).*\\.(mp4|mov|mkv|webm|m4v|avi)") ? n : n + ".mp4";
     }
 
-    private void collect() { if (web != null) web.evaluateJavascript("window.phoneInbox && phoneInbox()", null); }
+    /** Hands shared links and videos to the page, once it is open. */
+    private void collect() {
+        if (web == null || inbox.isEmpty()) return;
+        List<String> now = new ArrayList<>(inbox);
+        web.evaluateJavascript("!!(window.phoneAdd && phoneAdd(" + new JSONArray(now) + "))", ok -> { if ("true".equals(ok)) inbox.removeAll(now); });
+    }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
 
@@ -186,13 +214,10 @@ public class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        Phone.activity = this;
         startForegroundService(new Intent(this, EngineService.class));
     }
 
-    @Override protected void onStop() { if (Phone.activity == this) Phone.activity = null; super.onStop(); }
-
     @Override public void onBackPressed() { moveTaskToBack(true); }
 
-    @Override protected void onDestroy() { ui.removeCallbacksAndMessages(null); if (web != null) web.destroy(); web = null; super.onDestroy(); }
+    @Override protected void onDestroy() { if (web != null) web.destroy(); web = null; super.onDestroy(); }
 }

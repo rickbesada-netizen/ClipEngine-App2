@@ -17,15 +17,10 @@ window.open = url => {
 };
 
 // Links and videos shared from other apps
-window.phoneInbox = async () => {
-  try {
-    const { items } = await post('/api/phone/inbox'); if (!items.length) return;
-    const box = $('#urls'); box.value = [box.value.trim(), ...items].filter(Boolean).join('\n');
-    $('.tabs [data-tab=make]').click(); say('Added. Press Find clips.');
-  } catch (e) {}
+window.phoneAdd = items => {
+  const box = $('#urls'); box.value = [box.value.trim(), ...items].filter(Boolean).join('\n');
+  $('.tabs [data-tab=make]').click(); say('Added. Press Find clips.'); return true;
 };
-document.addEventListener('visibilitychange', () => { if (!document.hidden) phoneInbox(); });
-phoneInbox();
 
 // Wording
 const dz = $('#dropzone'), pick = $('#pick-files'), file = $('#file-in');
