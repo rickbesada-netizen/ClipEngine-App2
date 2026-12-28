@@ -2023,6 +2023,45 @@ async function loadPlatforms(){
       poolGive(d.no, d.p, c2.id, x && x.used[d.p]); });
   });
 }
+/* Reuse a channel: rename it in YouTube Studio, change description/keywords, or move it to another campaign */
+function ytReuse(box, c){
+  const sec = el('div', 'bulk-now'); sec.style.marginTop = '10px';
+  sec.append(el('b', '', 'Reuse this channel for a new campaign'));
+  sec.append(el('p', 'hint', 'YouTube only lets you change a channel\u2019s name, @handle and picture in YouTube Studio (and about twice every 14 days). The button opens that page; afterwards press Refresh name. The description and keywords change from here.'));
+  const info = el('p', 'hint', 'Loading the channel...'); sec.append(info);
+  const tp = trkProfile(c.id, 'youtube');
+  const openUrl = u => tp ? api('/api/trickster/open', { campaign: c.id, platform: 'youtube', url: u }).catch(e => toast(e.message)) : window.open(u, '_blank', 'noopener');
+  const r1 = el('div', 'row');
+  const studio = el('button', 'go', 'Change name, @handle & picture'); studio.type = 'button'; studio.disabled = true;
+  const ref = el('button', 'btn', 'Refresh name'); ref.type = 'button';
+  ref.onclick = async () => { try { const j = await api('/api/youtube/refresh', { campaign: c.id }); toast(j.error || ('Now: ' + j.channel)); await loadYT(); await loadPlatforms(); platDetail(c, 'youtube'); } catch (e) { toast(e.message); } };
+  r1.append(studio, ref); sec.append(r1);
+  const desc = el('textarea'); desc.rows = 3; desc.placeholder = 'Channel description'; desc.style.width = '100%';
+  const kw = el('input'); kw.placeholder = 'Keywords, separated by commas'; kw.style.width = '100%';
+  const sv = el('button', 'btn', 'Save description & keywords'); sv.type = 'button';
+  sv.onclick = async () => { try { await api('/api/youtube/brand', { campaign: c.id, description: desc.value, keywords: kw.value }); toast('Saved on YouTube'); } catch (e) { toast(e.message); } };
+  sec.append(desc, kw, sv);
+  const r3 = el('div', 'row'); r3.style.alignItems = 'center';
+  const mv = el('select'); mv.append(Object.assign(el('option', '', 'Move this channel to campaign...'), { value: '' }));
+  const yc = (YTS && YTS.campaigns) || [];
+  (S.campaigns || []).filter(z => z.id !== c.id).forEach(z => { const y = yc.find(q => q.id === z.id) || {};
+    mv.append(Object.assign(el('option', '', z.name + (y.own ? ' (swap with ' + y.channel + ')' : '')), { value: z.id })); });
+  mv.onchange = async () => { const to = mv.value; mv.value = ''; if (!to) return;
+    const z = (S.campaigns || []).find(q => q.id === to);
+    if (!confirm('Move ' + st0 + ' from ' + c.name + ' to ' + z.name + '?')) return;
+    try { const j = await api('/api/youtube/move', { from: c.id, to }); toast(j.swapped ? 'Swapped channels' : 'Moved to ' + z.name); await loadYT(); await loadPlatforms(); platDetail(z, 'youtube'); } catch (e) { toast(e.message); } };
+  const st0 = platState(c.id, 'youtube').label || 'the channel';
+  r3.append(mv); sec.append(r3);
+  box.append(sec);
+  api('/api/youtube/channel?campaign=' + encodeURIComponent(c.id), null, 'GET').then(ch => {
+    info.textContent = 'Now: ' + ch.title + (ch.handle ? '  \u00b7  ' + ch.handle : '');
+    desc.value = ch.description || ''; kw.value = ((ch.keywords || '').match(/"[^"]+"|\S+/g) || []).map(k => k.replace(/"/g, '')).join(', ');
+    if (!ch.can_brand){ sv.disabled = true; sv.title = 'Press Change account and connect again once, to allow channel edits'; sec.append(el('p', 'hint', 'To save the description from here, press Change account above and connect this channel once more (Clip Engine needs one extra permission).')); }
+    studio.disabled = false; studio.onclick = () => openUrl('https://studio.youtube.com/channel/' + ch.id + '/editing/profile');
+  }).catch(e => { info.textContent = e.message;
+    const cid0 = (((YTS && YTS.campaigns) || []).find(q => q.id === c.id) || {}).channel_id;
+    if (cid0){ studio.disabled = false; studio.onclick = () => openUrl('https://studio.youtube.com/channel/' + cid0 + '/editing/profile'); } });
+}
 function platDetail(c, p){
   const box = $('#plat-detail'); box.innerHTML = ''; box.className = 'signin-box';
   const st = platState(c.id, p);
@@ -2044,7 +2083,8 @@ function platDetail(c, p){
     box.append(r2);
   };
   if (p === 'youtube'){
-    if (st.on){ box.append(el('p', 'ok-line', 'Connected: clips upload to ' + st.label + '.')); const m = el('button', 'btn', 'Manage videos'); m.type = 'button'; m.onclick = () => openVideoManager(c.id, c.name); box.append(m); }
+    if (st.on){ box.append(el('p', 'ok-line', 'Connected: clips upload to ' + st.label + '.')); const m = el('button', 'btn', 'Manage videos'); m.type = 'button'; m.onclick = () => openVideoManager(c.id, c.name); box.append(m);
+      ytReuse(box, c); }
     else if (st.warn) box.append(el('p', 'bad-line', 'Signed in, but that Google account has no YouTube channel yet. On youtube.com: profile picture > Create a channel.'));
     const after = () => { loadYT().then(loadPlatforms); };
     const body = { campaign: c.id, own: true };

@@ -1371,6 +1371,43 @@ def yt_brand():
     return jsonify(ok=True, **r)
 
 
+@APP.get("/api/youtube/channel")
+def yt_channel_info():
+    camp = campaign_by_id(request.args.get("campaign"))
+    if not YT.has_own(camp["id"]):
+        return jsonify(error="This campaign has no YouTube channel connected."), 400
+    try:
+        return jsonify(YT.channel_info(camp["id"]))
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=str(e)[:300]), 400
+
+
+@APP.post("/api/youtube/refresh")
+def yt_refresh():
+    camp = campaign_by_id((request.get_json(force=True) or {}).get("campaign"))
+    st = YT.refresh(camp["id"])
+    return jsonify(ok=True, channel=st.get("channel"), error=st.get("error"))
+
+
+@APP.post("/api/youtube/move")
+def yt_move():
+    """Moves a campaign's connected channel to another campaign (e.g. a new month's campaign). If that campaign
+    already had a channel, the two swap."""
+    b = request.get_json(force=True) or {}
+    src, dst = campaign_by_id(b.get("from")), campaign_by_id(b.get("to"))
+    if src["id"] != b.get("from") or dst["id"] != b.get("to") or src["id"] == dst["id"]:
+        return jsonify(error="Pick another campaign."), 400
+    if not YT.has_own(src["id"]):
+        return jsonify(error="This campaign has no channel to move."), 400
+    swapped = YT.has_own(dst["id"])
+    if swapped:
+        YT.move(dst["id"], "__swap__")
+    YT.move(src["id"], dst["id"])
+    if swapped:
+        YT.move("__swap__", src["id"])
+    return jsonify(ok=True, swapped=swapped)
+
+
 @APP.post("/api/clips/<cid>/youtube")
 def yt_upload(cid):
     c = clip_by_id(cid)

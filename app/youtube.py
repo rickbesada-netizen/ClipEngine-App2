@@ -401,3 +401,26 @@ def move(src, dst) -> None:
         NAMES.write_text(json.dumps(n), encoding="utf-8")
         _STATES.pop(_key(src), None)
         _STATES.pop(_key(dst), None)
+
+
+def refresh(campaign) -> dict:
+    """Reads the channel's name again from YouTube (after it was renamed in YouTube Studio)."""
+    key = resolve(campaign)
+    stt = _state(key)
+    stt["channel"] = None
+    stt["checked"] = 0
+    return status(campaign)
+
+
+def channel_info(campaign) -> dict:
+    """Name, @handle, description and keywords of the campaign's own channel."""
+    key = resolve(campaign)
+    r = _service(key).channels().list(part="snippet,brandingSettings", mine=True).execute()
+    items = r.get("items") or []
+    if not items:
+        raise RuntimeError("This Google account has no YouTube channel.")
+    ch = items[0]
+    sn, bc = ch.get("snippet") or {}, (ch.get("brandingSettings") or {}).get("channel") or {}
+    return {"id": ch["id"], "title": sn.get("title"), "handle": sn.get("customUrl"),
+            "description": bc.get("description") or sn.get("description") or "", "keywords": bc.get("keywords") or "",
+            "picture": ((sn.get("thumbnails") or {}).get("default") or {}).get("url"), "can_brand": _granted_branding(key)}
