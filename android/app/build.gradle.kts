@@ -75,6 +75,7 @@ chaquopy {
 }
 
 dependencies {
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:1.8.22"))  // one Kotlin version for all libraries
     implementation("androidx.core:core:1.13.1")
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")

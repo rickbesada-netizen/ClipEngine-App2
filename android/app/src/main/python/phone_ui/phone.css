@@ -23,3 +23,6 @@ input[type=checkbox]{width:20px;height:20px}
 .steps input[style],.row input[style]{min-width:0!important;width:100%}
 /* things that only exist on a PC */
 #pool-panel,#bulk,#trk-setup,#upd-panel,#app-update-banner,.trk-cell,.trk-row,#open-folder,#appver,.pc-only{display:none!important}
+#yt-channel{flex:1 1 100%!important;max-width:none!important}
+input[type=email],input[type=password]{font-family:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:4px;padding:7px 9px;width:100%}
+.fields{align-items:end}
