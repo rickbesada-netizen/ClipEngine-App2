@@ -171,14 +171,16 @@ def model_file(name: str, progress) -> Path:
     return f
 
 
-def words_from(tokens: list, offset: float) -> list[dict]:
-    """whisper.cpp gives pieces of words; join them. A piece that starts with a space starts a new word."""
+def words_from(tokens: list, offset: float, end: float = 0.0) -> list[dict]:
+    """whisper.cpp gives pieces of words; join them. A piece that starts with a space starts a new word.
+    t_dtw is where the model was listening when it wrote the piece: much closer to the voice than the plain times."""
     out: list[dict] = []
     for t in tokens:
         txt = t.get("text", "")
         if not txt or txt.startswith("[_"):
             continue
-        a, b = t["offsets"]["from"] / 1000 + offset, t["offsets"]["to"] / 1000 + offset
+        dtw = t.get("t_dtw", -1)
+        a, b = (dtw / 100 if dtw >= 0 else t["offsets"]["from"] / 1000) + offset, t["offsets"]["to"] / 1000 + offset
         if out and not txt.startswith(" "):
             out[-1]["w"] += txt
             out[-1]["e"] = max(out[-1]["e"], b)
@@ -186,7 +188,12 @@ def words_from(tokens: list, offset: float) -> list[dict]:
             out.append({"s": a, "e": max(a, b), "w": txt.strip()})
     out = [w for w in out if re.search(r"\w", w["w"])]
     for w, nxt in zip(out, out[1:]):
-        w["e"] = max(w["s"] + 0.05, min(w["e"], max(nxt["s"], w["s"] + 0.05)))
+        nxt["s"] = max(nxt["s"], w["s"])
+        # a word lasts until the next one, but not through a pause
+        w["e"] = max(w["s"] + 0.05, min(nxt["s"], w["s"] + 0.25 + 0.09 * len(w["w"])))
+    if out:
+        w = out[-1]
+        w["e"] = max(w["s"] + 0.05, min(w["s"] + 0.25 + 0.09 * len(w["w"]), end or w["e"]))
     return [{"s": round(w["s"], 2), "e": round(w["e"], 2), "w": w["w"]} for w in out]
 
 
@@ -196,8 +203,8 @@ def parse(js: dict, offset: float) -> list[dict]:
         text = re.sub(r"\s*(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+)\s*", " ", s["text"]).strip()  # [Music], (laughs)
         if not re.search(r"\w", text):
             continue
-        ws = words_from(s.get("tokens", []), offset)
         a, b = s["offsets"]["from"] / 1000 + offset, s["offsets"]["to"] / 1000 + offset
+        ws = words_from(s.get("tokens", []), offset, b)
         segs.append({"start": round(min(a, ws[0]["s"]) if ws else a, 2), "end": round(b, 2), "text": text, "words": ws})
     return segs
 
@@ -224,6 +231,7 @@ def transcribe(wav: Path, model_name: str, windows, progress, cancel) -> list[di
                     left -= sr * 60
             seen = {"pct": 0, "log": []}
             p = subprocess.Popen([exe, "-m", str(model), "-f", str(part), "-l", "en", "-t", threads, "-bs", "1", "-bo", "1", "-sns",
+                                  "-dtw", model.name.split("-")[1], "-nfa",
                                   "-ojf", "-of", str(out), "-pp", "-np"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                  text=True, errors="replace")
 

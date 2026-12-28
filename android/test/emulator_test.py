@@ -32,15 +32,22 @@ def call(path, body=None, data=None, raw=False):
     return b if raw else json.loads(b)
 
 
-def tap(text):
-    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
-    ui = adb("shell", "cat", "/sdcard/ui.xml")
-    m = re.search(rf'text="{text}[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui, re.I)
-    if not m:
-        (out / f"ui-no-{text}.xml").write_text(ui)
-        raise AssertionError(f"no '{text}' on screen")
-    x1, y1, x2, y2 = map(int, m.groups())
-    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+def tap(text, swipe=False):
+    """Finds a word on the screen by reading it, and presses it (the last match, so CLIPS is not FIND CLIPS)."""
+    def find(word):
+        (out / "tap.png").write_bytes(adb("exec-out", "screencap", "-p", text=False))
+        rows = subprocess.run(["tesseract", str(out / "tap.png"), "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout.splitlines()[1:]
+        hits = [r.split("\t") for r in rows if r.split("\t")[-1].strip().upper() == word]
+        hits = [(int(h[6]) + int(h[8]) // 2, int(h[7]) + int(h[9]) // 2) for h in hits]
+        return hits and max((h for h in hits if h[1] < 700), default=None)
+    if swipe:
+        at = find("ACCOUNTS") or find("CLIPS")
+        adb("shell", "input", "swipe", "900", str(at[1]), "60", str(at[1]), "200")
+        adb("shell", "input", "swipe", "900", str(at[1]), "60", str(at[1]), "200")
+        time.sleep(1)
+    at = find(text.upper())
+    assert at, f"no '{text}' on screen"
+    adb("shell", "input", "tap", *map(str, at))
     time.sleep(2)
 
 
@@ -177,7 +184,7 @@ def run():
     shot("5-share")
     adb("shell", "input", "keyevent", "BACK")
     time.sleep(1)
-    tap("Settings")
+    tap("Settings", swipe=True)
     shot("6-settings")
 
     call("/api/jobs", {"urls": [up["path"]], "campaign": camp, "settings": {"clips_per_video": 1, "min_len": 15, "max_len": 30}})
