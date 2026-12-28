@@ -65,6 +65,7 @@ jobs:
         timeout-minutes: 8
         run: |
           sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg espeak-ng tesseract-ocr
+          pip install -q --break-system-packages faster-whisper
           python3 android/test/make_video.py test.mp4
       - name: Let the emulator use hardware acceleration
         run: |

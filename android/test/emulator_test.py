@@ -44,6 +44,21 @@ def tap(text):
     time.sleep(2)
 
 
+def compare_timing(start, phone):
+    """Word times from the phone against the transcriber the Windows app uses."""
+    import difflib
+    from faster_whisper import WhisperModel
+    segs, _ = WhisperModel("base.en", device="cpu", compute_type="int8").transcribe(video, language="en", word_timestamps=True, vad_filter=True, beam_size=1)
+    pc = [(re.sub(r"\W", "", w.word.lower()), w.start) for s in segs for w in s.words]
+    ph = [(re.sub(r"\W", "", w["w"].lower()), w["s"]) for w in phone]
+    m = difflib.SequenceMatcher(None, [w for w, _ in pc], [w for w, _ in ph], autojunk=False)
+    diff = sorted(ph[b.b + i][1] - pc[b.a + i][1] for b in m.get_matching_blocks() for i in range(b.size))
+    if not diff:
+        raise AssertionError("no matching words")
+    n = len(diff)
+    print(f"caption timing vs PC, {n} words of {len(ph)}: median {diff[n // 2]:+.2f}s, middle 80% {diff[n // 10]:+.2f}..{diff[n * 9 // 10]:+.2f}s, worst {diff[0]:+.2f}/{diff[-1]:+.2f}s", flush=True)
+
+
 def run():
     global key
     adb("install", "-g", apk)
@@ -105,7 +120,7 @@ def run():
     clips = call("/api/state")["clips"]
     (out / "clips.json").write_text(json.dumps(clips, indent=1))
     assert clips, "no clips"
-    db = json.loads(adb("exec-out", "run-as", PKG, "cat", "'files/ClipEngine data/db.json'"))
+    db = json.loads(adb("exec-out", "run-as", PKG, "sh", "-c", "'cat files/Clip*/db.json'"))
     (out / "words.json").write_text(json.dumps(db["clips"][0]["words"]))
     for k, c in enumerate(clips):
         f = out / f"clip{k + 1}.mp4"
@@ -132,6 +147,7 @@ def run():
         print("   caption words read off the video:", sorted(read & said))
         assert len(read & said) >= 3, f"captions not visible: {read}"
 
+    compare_timing(clips[0]["start"], db["clips"][0]["words"])
     adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
     time.sleep(3)
     call("/api/phone/save", {"id": clips[0]["id"]})
