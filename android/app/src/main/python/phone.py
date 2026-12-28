@@ -435,6 +435,15 @@ def routes(key: str):
         return jsonify(ok=True)
 
 
+def check_ffmpeg():
+    """Puts what ffmpeg can and can't do in the log, so a broken build explains itself."""
+    r = subprocess.run([P.FFMPEG, "-hide_banner", "-version"], capture_output=True, text=True, errors="replace")
+    print("ffmpeg code", r.returncode, (r.stdout + r.stderr)[:1500], flush=True)
+    for kind, want in (("-filters", ("ass", "loudnorm", "boxblur", "overlay", "eq")), ("-encoders", ("libx264", "aac"))):
+        t = subprocess.run([P.FFMPEG, "-hide_banner", kind], capture_output=True, text=True, errors="replace").stdout
+        print("ffmpeg", kind, len(t.splitlines()), "missing:", [w for w in want if not re.search(rf"\s{w}\s", t)], flush=True)
+
+
 def status() -> str:
     """'busy|percent|message' for the notification."""
     jobs = S.DB["jobs"]
@@ -471,4 +480,7 @@ def main():
     srv = make_server("127.0.0.1", port, S.APP, threaded=True)
     Phone.ready(f"http://127.0.0.1:{port}", key)
     print(f"Clip Engine {S.APP_VERSION} is running; captions {P.CAN_CAPTION}; whisper {whisper_exe()}", flush=True)
+    if not P.CAN_CAPTION:
+        check_ffmpeg()
+        print("libs", sorted(f.name for f in LIBS.rglob("*.so*"))[:200], flush=True)
     srv.serve_forever()
