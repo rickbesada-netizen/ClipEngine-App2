@@ -26,4 +26,7 @@ fi
 cmake -S quickjs -B qjs "${COMMON[@]}" >/dev/null
 cmake --build qjs -j"$(nproc)" --target qjs_exe
 cp "$(find qjs -maxdepth 2 -name qjs -type f)" "$OUT/libqjs.so"; "$STRIP" "$OUT/libqjs.so"
+# ffmpeg's libraries expect the C++ runtime next to them
+TRIPLE=$([ "$ABI" = arm64-v8a ] && echo aarch64-linux-android || echo x86_64-linux-android)
+cp "$(ls "$NDK"/toolchains/llvm/prebuilt/*/sysroot/usr/lib/"$TRIPLE"/libc++_shared.so)" "$OUT/"
 ls -la "$OUT"

@@ -76,7 +76,7 @@ def setup():
     libdirs = sorted({str(f.parent) for f in LIBS.rglob("*.so*")}, key=len)
     os.environ.update(
         CLIP_ENGINE_DATA=str(FILES / "ClipEngine data"), CLIP_ENGINE_NO_BROWSER="1", CLIP_ENGINE_NO_TRAY="1",
-        PATH=f"{BIN}{os.pathsep}{os.environ.get('PATH', '')}", LD_LIBRARY_PATH=os.pathsep.join(libdirs), FONTCONFIG_FILE=str(fc),
+        PATH=f"{BIN}{os.pathsep}{os.environ.get('PATH', '')}", LD_LIBRARY_PATH=os.pathsep.join([*libdirs, str(NATIVE)]), FONTCONFIG_FILE=str(fc),
         XDG_CACHE_HOME=str(Phone.cacheDir()))
 
 
