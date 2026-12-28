@@ -471,6 +471,12 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
               <div class="row"><select id="mk-plat"><option value="instagram">Instagram</option><option value="tiktok">TikTok</option><option value="youtube">YouTube channel</option><option value="x">X</option><option value="facebook">Facebook Page</option></select>
                 <label class="hint" style="margin:0"><input type="checkbox" id="mk-only-trk" checked> only clients with a Trickster profile</label>
                 <button class="go" id="mk-start" type="button">Create accounts</button></div></li>
+            <li><b>Many YouTube channels on one Google account.</b> If you made several channels on the same Google account, connect them here: Clip Engine opens Google's sign-in for each campaign in turn. Pick your Google account, then <b>pick the channel for that campaign</b>, and press Allow. It warns you if you pick a channel another campaign already has.
+              <div class="row"><select id="mc-where"><option value="">Sign in in my normal browser</option></select>
+                <a class="btn" href="https://www.youtube.com/channel_switcher" target="_blank" rel="noopener">Make another channel</a></div>
+              <div id="mc-list" class="row" style="flex-wrap:wrap;gap:4px 14px"></div>
+              <div class="row"><button class="go" id="mc-start" type="button">Connect channels one by one</button></div>
+              <div id="mc-run"></div></li>
           </ol>
           <div id="bulk-run"></div>
         </div>
@@ -1894,6 +1900,65 @@ function poolDropTarget(node, onDrop){
 }
 poolDropTarget($('#pool-new'), d => { const x = (POOL || []).find(z => String(z.no) === String(d.no)); if (x) poolNew(x, d.p); });
 $('#pool-scan').onclick = poolScan;
+/* Many channels on one Google account: a sign-in per campaign, picking a different channel each time */
+let MCR = null;
+async function mcFill(){
+  await loadYT();
+  const ws = $('#mc-where'), keep = ws.value; ws.innerHTML = '';
+  ws.append(Object.assign(el('option', '', 'Sign in in my normal browser'), { value: '' }));
+  const profs = new Set(); (S.campaigns || []).forEach(c => { const t = trkProfile(c.id, 'youtube'); if (t) profs.add(t); });
+  (POOL || []).filter(x => x.logins && x.logins.youtube === 'logged_in').forEach(x => profs.add(String(x.no)));
+  [...profs].forEach(t => ws.append(Object.assign(el('option', '', 'Sign in inside Trickster profile ' + t), { value: t })));
+  ws.value = keep;
+  const box = $('#mc-list'); box.innerHTML = '';
+  const yc = ((YTS && YTS.campaigns) || []);
+  (S.campaigns || []).forEach(c => { const y = yc.find(z => z.id === c.id) || {};
+    const lb = el('label', 'hint'); lb.style.margin = '0'; const cb = el('input'); cb.type = 'checkbox'; cb.value = c.id; cb.checked = !y.own;
+    lb.append(cb, document.createTextNode(' ' + c.name + (y.own ? ' (now ' + y.channel + ')' : ''))); box.append(lb); });
+}
+async function mcStart(){
+  if (BULK || MKR || PRUN || MCR){ toast('Another one-by-one run is going. Finish or stop it first.'); return; }
+  await loadYT(); if (!YTS || !YTS.has_secret){ toast('Add your Google file first (YouTube panel below)'); return; }
+  const ids = [...document.querySelectorAll('#mc-list input:checked')].map(i => i.value);
+  if (!ids.length){ toast('Tick the campaigns to connect'); return; }
+  MCR = { ids, i: 0, done: 0, where: $('#mc-where').value, timer: null }; mcStep();
+}
+function mcStop(msg){ const r = MCR; if (r && r.timer) clearInterval(r.timer); MCR = null; $('#mc-run').innerHTML = '';
+  if (r) $('#mc-run').append(el('p', 'hint', msg || ('Stopped. Connected ' + r.done + '.'))); loadYT().then(() => { loadPlatforms(); mcFill(); }); }
+function mcNext(ok){ const r = MCR; if (!r) return; if (r.timer) clearInterval(r.timer); if (ok) r.done++; r.i++;
+  if (r.i >= r.ids.length){ mcStop('All done: ' + r.done + ' channel' + (r.done === 1 ? '' : 's') + ' connected.'); return; }
+  setTimeout(mcStep, 600); }
+async function mcStep(){
+  const r = MCR; if (!r) return; const cid = r.ids[r.i], c = (S.campaigns || []).find(z => z.id === cid) || { name: cid };
+  const box = $('#mc-run'); box.innerHTML = ''; const now = el('div', 'bulk-now');
+  now.append(el('div', 'hint', 'Campaign ' + (r.i + 1) + ' of ' + r.ids.length + ' \u00b7 connected ' + r.done));
+  const bar = el('div', 'bulk-bar'); const fill = el('i'); fill.style.width = Math.round(100 * r.i / r.ids.length) + '%'; bar.append(fill); now.append(bar);
+  now.append(el('div', 'big', c.name));
+  const msg = el('p', 'hint', 'In Google\u2019s window: choose your Google account, then choose the channel for ' + c.name + ', and press Allow. (Not verified warning: Advanced, then Go to Clip Engine.)'); now.append(msg);
+  const row = el('div', 'row');
+  let url = '';
+  const open = () => { if (!url) return; if (r.where) api('/api/pool/open', { profile: r.where, url }, 'POST', 120000).catch(e => toast(e.message)); else window.open(url, '_blank', 'noopener'); };
+  const again = el('button', 'btn', 'Open again'); again.type = 'button'; again.onclick = open;
+  const skip = el('button', 'btn', 'Skip'); skip.type = 'button'; skip.onclick = () => mcNext(false);
+  const stop = el('button', 'btn', 'Stop'); stop.type = 'button'; stop.onclick = () => mcStop();
+  row.append(again, skip, stop); now.append(row); box.append(now); now.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const before = (((YTS && YTS.campaigns) || []).find(z => z.id === cid) || {}).channel_id || null;
+  try { url = (await api('/api/youtube/connect', { campaign: cid, own: true })).url; } catch (e) { msg.textContent = e.message; return; }
+  open();
+  r.timer = setInterval(async () => { if (MCR !== r) return; let st; try { st = await api('/api/youtube'); } catch (e) { return; }
+    YTS = st; const me = (st.campaigns || []).find(z => z.id === cid);
+    if (!me || !me.own || !me.channel_id || me.channel_id === before) return;
+    clearInterval(r.timer);
+    const dup = (st.campaigns || []).find(z => z.id !== cid && z.own && z.channel_id === me.channel_id);
+    if (!dup){ toast(c.name + ' \u2192 ' + me.channel); mcNext(true); return; }
+    msg.textContent = 'You picked ' + me.channel + ', which ' + dup.name + ' already uses. Two campaigns would post to the same channel.';
+    const redo = el('button', 'go', 'Pick a different channel'); redo.type = 'button'; redo.onclick = () => { const rr = MCR; if (rr){ mcStep(); } };
+    const keep = el('button', 'btn', 'Keep it anyway'); keep.type = 'button'; keep.onclick = () => mcNext(true);
+    row.prepend(redo, keep);
+  }, 3000);
+}
+$('#mc-start').onclick = mcStart;
+setTimeout(() => mcFill().catch(() => {}), 3000);
 $('#mk-start').onclick = () => { if (BULK){ toast('Finish or stop Connect all first'); return; } mkStart(); };
 $('#trk-import').onclick = () => $('#trk-file').click();
 $('#trk-file').onchange = e => { const f = e.target.files[0]; if (!f) return; e.target.value = '';

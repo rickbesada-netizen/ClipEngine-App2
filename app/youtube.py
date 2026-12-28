@@ -140,7 +140,8 @@ def overview(campaign_ids: list[str]) -> dict:
     for cid in campaign_ids:
         if has_own(cid):
             info = names.get(cid) or {}
-            out[cid] = {"own": True, "channel": info.get("name") or "its own channel", "email": info.get("email")}
+            out[cid] = {"own": True, "channel": info.get("name") or "its own channel", "email": info.get("email"),
+                        "channel_id": info.get("id")}
         else:
             out[cid] = {"own": False, "channel": main.get("name"), "email": main.get("email")}
     return out
