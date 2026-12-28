@@ -42,8 +42,8 @@ import app_updater  # noqa: E402
 APP = Flask(__name__, static_folder=str(P.APP_DIR / "static"), static_url_path="/static")
 DB_PATH = P.DATA / "db.json"
 CAMPAIGNS_PATH = P.APP_DIR / "campaigns.json"
-if getattr(sys, "frozen", False):
-    # In the exe, keep an editable copy of the campaign presets beside the data folder.
+if getattr(sys, "frozen", False) or os.environ.get("CLIP_ENGINE_DATA"):
+    # In the exe (and on Android), keep an editable copy of the campaign presets beside the data folder.
     CAMPAIGNS_PATH = P.DATA / "campaigns.json"
     if not CAMPAIGNS_PATH.exists():
         CAMPAIGNS_PATH.write_text((P.APP_DIR / "campaigns.json").read_text(encoding="utf-8"), encoding="utf-8")
@@ -3156,24 +3156,8 @@ def _run_tray(url: str, stop) -> bool:
         return False
 
 
-if __name__ == "__main__":
-    if "--selftest" in sys.argv:
-        code = selftest()
-        try:
-            (P.DATA / "selftest.txt").write_text("PASSED" if code == 0 else "FAILED", encoding="utf-8")
-        except Exception:  # noqa: BLE001
-            pass
-        sys.exit(code)
-    port = PORT
-    if not _already_running(port):
-        _close_other_copies()
-    if _already_running(port):
-        # Clip Engine is already open: just show it
-        if not os.environ.get("CLIP_ENGINE_NO_BROWSER"):
-            webbrowser.open(f"http://127.0.0.1:{port}")
-        sys.exit(0)
-    while not _port_free(port) and port < PORT + 10:
-        port += 1
+def start_engine():
+    """Tidies the saved data and starts the background work. Used by the Windows app and the Android app."""
     apply_clips_folder()
     organise_clips()
     try:
@@ -3195,6 +3179,27 @@ if __name__ == "__main__":
     app_updater.clean_leftovers()
     threading.Thread(target=fix_sworn_clips, daemon=True).start()
     SYNC_WAKE.set()
+
+
+if __name__ == "__main__":
+    if "--selftest" in sys.argv:
+        code = selftest()
+        try:
+            (P.DATA / "selftest.txt").write_text("PASSED" if code == 0 else "FAILED", encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+        sys.exit(code)
+    port = PORT
+    if not _already_running(port):
+        _close_other_copies()
+    if _already_running(port):
+        # Clip Engine is already open: just show it
+        if not os.environ.get("CLIP_ENGINE_NO_BROWSER"):
+            webbrowser.open(f"http://127.0.0.1:{port}")
+        sys.exit(0)
+    while not _port_free(port) and port < PORT + 10:
+        port += 1
+    start_engine()
     url = f"http://127.0.0.1:{port}"
     from werkzeug.serving import make_server
     globals()["RUN_PORT"] = port

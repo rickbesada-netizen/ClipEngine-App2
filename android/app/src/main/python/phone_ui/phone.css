@@ -1,0 +1,25 @@
+/* Phone layout, added on top of the shared page */
+:root{--display:"Roboto Condensed","Roboto",sans-serif;--body:system-ui,sans-serif;--mono:monospace}
+body{font-size:15px;-webkit-tap-highlight-color:transparent}
+.bar-in{padding:10px 14px 0;gap:8px}
+h1{font-size:24px}
+.camp{flex:1 1 100%;min-width:0}.camp label{display:none}.camp select{flex:1;min-width:0}
+.pay{display:none}
+.tabs{scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}
+.tabs button{font-size:15px;padding:10px 12px}
+main{padding:12px}
+.panel{padding:14px;border-radius:8px}
+.btn,.chip{min-height:42px;padding:9px 14px;font-size:14px;display:inline-flex;align-items:center;justify-content:center}
+.go{min-height:48px}#start{flex:1 1 100%}
+select,input[type=text],input[type=number],input[type=password],input[type=email],textarea{font-size:16px;min-height:42px;max-width:100%}
+input[type=checkbox]{width:20px;height:20px}
+.clip{grid-template-columns:minmax(0,1fr)}
+.clip video,.elsewhere{width:min(100%,270px);justify-self:center}
+.recut{grid-template-columns:repeat(2,minmax(0,1fr))}
+.post{grid-template-columns:minmax(0,1fr)}
+.fd-list{grid-template-columns:minmax(0,1fr)}
+.kit-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.kit-grid.wide{grid-template-columns:minmax(0,1fr)}
+.signin-box .row{flex-wrap:wrap}
+.steps input[style],.row input[style]{min-width:0!important;width:100%}
+/* things that only exist on a PC */
+#pool-panel,#bulk,#trk-setup,#upd-panel,#app-update-banner,.trk-cell,.trk-row,#open-folder,#appver,.pc-only{display:none!important}

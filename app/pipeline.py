@@ -22,6 +22,8 @@ else:
     APP_DIR = Path(__file__).resolve().parent
     ROOT = APP_DIR.parent
 DATA = ROOT / "ClipEngine data" if getattr(sys, "frozen", False) else ROOT / "data"
+if os.environ.get("CLIP_ENGINE_DATA"):  # the Android app keeps its data in the app's own storage
+    DATA = Path(os.environ["CLIP_ENGINE_DATA"])
 DL_DIR = DATA / "downloads"
 CLIP_DIR = DATA / "clips"
 THUMB_DIR = DATA / "thumbs"

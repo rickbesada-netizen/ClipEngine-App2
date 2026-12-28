@@ -1,0 +1,6 @@
+.gradle/
+build/
+app/wheels/
+app/src/main/jniLibs/
+app/src/main/python/build_info.py
+local.properties

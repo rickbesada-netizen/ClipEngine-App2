@@ -1,0 +1,165 @@
+"""Installs Clip Engine on the running emulator, makes clips from a video, and checks what comes out."""
+import json
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+apk, video, out = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+out.mkdir(exist_ok=True)
+PKG = "au.clipengine.app"
+BASE = "http://127.0.0.1:5050"
+key = ""
+
+
+def adb(*a, text=True, check=True):
+    return subprocess.run(["adb", *a], capture_output=True, text=text, check=check).stdout
+
+
+def shot(name):
+    (out / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p", text=False))
+
+
+def call(path, body=None, data=None, raw=False):
+    r = urllib.request.Request(BASE + path, data=data if data is not None else json.dumps(body).encode() if body is not None else None,
+                               headers={"cookie": f"ce_key={key}", "content-type": "application/json"})
+    with urllib.request.urlopen(r, timeout=300) as f:
+        b = f.read()
+    return b if raw else json.loads(b)
+
+
+def tap(text):
+    adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+    ui = adb("shell", "cat", "/sdcard/ui.xml")
+    m = re.search(rf'text="{text}[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', ui, re.I)
+    if not m:
+        (out / f"ui-no-{text}.xml").write_text(ui)
+        raise AssertionError(f"no '{text}' on screen")
+    x1, y1, x2, y2 = map(int, m.groups())
+    adb("shell", "input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
+    time.sleep(2)
+
+
+def run():
+    global key
+    adb("install", "-g", apk)
+    adb("forward", "tcp:5050", "tcp:5050")
+    t0 = time.time()
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    for _ in range(120):
+        time.sleep(2)
+        key = adb("shell", "run-as", PKG, "cat", "files/key", check=False).strip()
+        try:
+            st = call("/api/state")
+            break
+        except Exception as e:
+            last = e
+    else:
+        raise AssertionError(f"never started: {last}")
+    print(f"started in {time.time() - t0:.0f}s, version {st['version']}, captions {st['can_caption']}")
+    assert st["can_caption"], "ffmpeg can't draw captions"
+    for bad in ("", "wrong"):
+        good, key = key, bad
+        try:
+            call("/api/state")
+            raise AssertionError("another app could use the engine")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+        finally:
+            key = good
+    time.sleep(6)
+    shot("1-start")
+
+    # a link shared from another app lands in the box
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity", "-a", "android.intent.action.SEND", "-t", "text/plain",
+        "--es", "android.intent.extra.TEXT", "'Watch this https://youtu.be/dQw4w9WgXcQ'")
+    time.sleep(3)
+    shot("2-shared-link")
+
+    up = call("/api/upload?name=test.mp4", data=Path(video).read_bytes())
+    camp = st["campaigns"][0]["id"]
+    call("/api/settings", {"settings": {"whisper_model": "tiny"}, "campaign": camp})
+    call("/api/jobs", {"urls": [up["path"]], "campaign": camp, "settings": {"clips_per_video": 2, "min_len": 15, "max_len": 30, "layout": "auto"}})
+    t0, seen = time.time(), []
+    while True:
+        j = call("/api/state")["jobs"][-1]
+        if not seen or seen[-1] != j["message"]:
+            seen.append(j["message"])
+            print(f"{time.time() - t0:5.0f}s {j['message']}", flush=True)
+            if "Rendering clip 1" in j["message"]:
+                adb("shell", "input", "keyevent", "HOME")  # work must go on in the background
+                adb("shell", "cmd", "statusbar", "expand-notifications")
+                time.sleep(2)
+                shot("3-notification")
+                adb("shell", "cmd", "statusbar", "collapse")
+        if j["status"] not in ("queued", "running"):
+            break
+        assert time.time() - t0 < 2000, "took too long"
+        time.sleep(1)
+    assert j["status"] == "done", j["message"]
+
+    clips = call("/api/state")["clips"]
+    (out / "clips.json").write_text(json.dumps(clips, indent=1))
+    assert clips, "no clips"
+    db = json.loads(adb("exec-out", "run-as", PKG, "cat", "'files/ClipEngine data/db.json'"))
+    (out / "words.json").write_text(json.dumps(db["clips"][0]["words"]))
+    for k, c in enumerate(clips):
+        f = out / f"clip{k + 1}.mp4"
+        f.write_bytes(call("/clips/" + urllib.request.quote(c["file"]), raw=True))
+        info = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(f)],
+                                         capture_output=True, text=True, check=True).stdout)
+        v = next(s for s in info["streams"] if s["codec_type"] == "video")
+        d = float(info["format"]["duration"])
+        print(k + 1, v["width"], v["height"], f"{d:.1f}s", c["layout"], "faces", c["faces_found"], "|", c["hook"], "|", c["text"][:120])
+        assert (v["width"], v["height"]) == (1080, 1920) and 10 < d < 35
+        assert any(s["codec_type"] == "audio" for s in info["streams"])
+        assert c["faces_found"] > 5, "no faces found"
+        assert c["captions"] and len(c["text"].split()) > 15
+        for t in (1.5, d / 2):
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf", "scale=360:-2",
+                            str(out / f"clip{k + 1}-{t:.0f}s.jpg")], check=True)
+
+    adb("shell", "am", "start", "-n", f"{PKG}/.MainActivity")
+    time.sleep(3)
+    call("/api/phone/save", {"id": clips[0]["id"]})
+    saved = adb("shell", "ls", "-la", "'/sdcard/Movies/Clip Engine'")
+    print(saved)
+    assert ".mp4" in saved
+    tap("Clips")
+    shot("4-clips")
+    call("/api/phone/share", {"id": clips[0]["id"]})
+    time.sleep(4)
+    shot("5-share")
+    adb("shell", "input", "keyevent", "BACK")
+    time.sleep(1)
+    tap("Settings")
+    shot("6-settings")
+
+    call("/api/kit/generate", {"campaign": camp, "seed": 3})  # pictures, one from a clip's face
+    imgs = call("/api/kit?campaign=" + camp)["images"]
+    print("kit pictures:", len(imgs))
+    # Nice to know, not required: YouTube often refuses data-centre addresses like this one
+    for u in ("https://www.youtube.com/watch?v=jNQXAC9IVRw", "https://github.com/intel-iot-devkit/sample-videos/raw/master/face-demographics-walking.mp4"):
+        call("/api/jobs", {"urls": [u], "campaign": camp, "settings": {"clips_per_video": 1, "min_len": 10, "max_len": 20}})
+        for _ in range(240):
+            time.sleep(2)
+            j = call("/api/state")["jobs"][-1]
+            if j["status"] not in ("queued", "running"):
+                break
+        print("link:", u, "->", j["status"], j["message"])
+
+
+try:
+    run()
+    print("PASSED")
+finally:
+    try:
+        shot("last")
+    except Exception as e:
+        print(e)
+    log = adb("logcat", "-d", check=False)
+    (out / "logcat.txt").write_text(log)
+    for line in [x for x in log.splitlines() if re.search(r"python\.std|ClipEngine|AndroidRuntime|Fatal signal", x)][-150:]:
+        print(line)
