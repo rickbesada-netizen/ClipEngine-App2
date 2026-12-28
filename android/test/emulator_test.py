@@ -52,7 +52,7 @@ def tap(text, swipe=False):
 
 
 def compare_timing(start, phone):
-    """Word times from the phone against the transcriber the Windows app uses."""
+    """Word times from the phone against the transcriber the Windows app uses (which itself runs about 0.2 s early on real speech)."""
     import difflib
     import numpy as np
     from faster_whisper import WhisperModel

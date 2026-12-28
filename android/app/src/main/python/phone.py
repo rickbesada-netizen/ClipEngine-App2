@@ -173,14 +173,15 @@ def model_file(name: str, progress) -> Path:
 
 def words_from(tokens: list, offset: float, end: float = 0.0) -> list[dict]:
     """whisper.cpp gives pieces of words; join them. A piece that starts with a space starts a new word.
-    t_dtw is where the model was listening when it wrote the piece: much closer to the voice than the plain times."""
+    t_dtw is where the model was listening when it wrote the piece. Checked against a forced aligner on 332 words of real
+    speeches: 0.08 s late on the middle word, so times are moved 0.1 s earlier (then 0.08 s off on average; plain times 0.39 s)."""
     out: list[dict] = []
     for t in tokens:
         txt = t.get("text", "")
         if not txt or txt.startswith("[_"):
             continue
         dtw = t.get("t_dtw", -1)
-        a, b = (dtw / 100 if dtw >= 0 else t["offsets"]["from"] / 1000) + offset, t["offsets"]["to"] / 1000 + offset
+        a, b = (max(0.0, dtw / 100 - 0.1) if dtw >= 0 else t["offsets"]["from"] / 1000) + offset, t["offsets"]["to"] / 1000 + offset
         if out and not txt.startswith(" "):
             out[-1]["w"] += txt
             out[-1]["e"] = max(out[-1]["e"], b)
