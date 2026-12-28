@@ -47,8 +47,10 @@ def tap(text):
 def compare_timing(start, phone):
     """Word times from the phone against the transcriber the Windows app uses."""
     import difflib
+    import numpy as np
     from faster_whisper import WhisperModel
-    segs, _ = WhisperModel("base.en", device="cpu", compute_type="int8").transcribe(video, language="en", word_timestamps=True, vad_filter=True, beam_size=1)
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", video, "-ac", "1", "-ar", "16000", "-f", "f32le", "-"], capture_output=True, check=True).stdout
+    segs, _ = WhisperModel("base.en", device="cpu", compute_type="int8").transcribe(np.frombuffer(pcm, np.float32), language="en", word_timestamps=True, vad_filter=True, beam_size=1)
     pc = [(re.sub(r"\W", "", w.word.lower()), w.start) for s in segs for w in s.words]
     ph = [(re.sub(r"\W", "", w["w"].lower()), w["s"]) for w in phone]
     m = difflib.SequenceMatcher(None, [w for w, _ in pc], [w for w, _ in ph], autojunk=False)
@@ -57,6 +59,8 @@ def compare_timing(start, phone):
         raise AssertionError("no matching words")
     n = len(diff)
     print(f"caption timing vs PC, {n} words of {len(ph)}: median {diff[n // 2]:+.2f}s, middle 80% {diff[n // 10]:+.2f}..{diff[n * 9 // 10]:+.2f}s, worst {diff[0]:+.2f}/{diff[-1]:+.2f}s", flush=True)
+    print("   phone:", " ".join(f"{w['w']}@{w['s']}" for w in phone[:25]))
+    print("   pc:   ", " ".join(f"{w}@{t:.2f}" for w, t in pc if phone[0]["s"] - 0.5 <= t <= phone[min(24, len(phone) - 1)]["s"] + 0.5))
 
 
 def run():
