@@ -60,14 +60,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: emulator-test-build, path: apk }
       - name: Make a test video (a real face, and computer speech with known words)
+        timeout-minutes: 8
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg espeak-ng
+          sudo apt-get update -q && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q ffmpeg espeak-ng
           python3 android/test/make_video.py test.mp4
       - name: Let the emulator use hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: Install it on an Android 14 emulator and make clips
+        timeout-minutes: 45
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 34
