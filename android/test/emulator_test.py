@@ -186,7 +186,8 @@ finally:
         shot("last")
     except Exception as e:
         print(e)
-    log = adb("logcat", "-d", check=False)
+    log = adb("logcat", "-b", "all", "-d", check=False)
     (out / "logcat.txt").write_text(log)
-    for line in [x for x in log.splitlines() if re.search(r"python\.std|ClipEngine|AndroidRuntime|Fatal signal", x)][-150:]:
+    for line in [x for x in log.splitlines() if re.search(r"python\.std|ClipEngine|AndroidRuntime|Fatal signal|F DEBUG|lowmemorykiller|am_kill|(ActivityManager|ActivityTaskManager|Zygote|libprocessgroup).*(clipengine|died|Killing|ANR)|WIN DEATH", x)
+                 and " 200 -" not in x][-220:]:
         print(line)
