@@ -31,10 +31,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: android/app/src/main/jniLibs
-          key: native-${{ matrix.abi }}-${{ hashFiles('android/tools/build_native.sh') }}
+          key: native-${{ matrix.abi }}-${{ hashFiles('android/tools/build_native.sh', 'android/tools/ffmpeg_libs.py') }}
       - name: Build whisper.cpp and QuickJS for the phone
         if: steps.native.outputs.cache-hit != 'true'
-        run: android/tools/build_native.sh ${{ matrix.abi }} android/app/src/main/jniLibs
+        run: |
+          python android/tools/ffmpeg_libs.py ${{ matrix.abi }} android/app/src/main/jniLibs
+          android/tools/build_native.sh ${{ matrix.abi }} android/app/src/main/jniLibs
       - name: Trim the Google library to YouTube only
         run: |
           pip download -q --no-deps -d /tmp/g google-api-python-client
