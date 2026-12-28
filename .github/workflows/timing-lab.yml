@@ -1,0 +1,17 @@
+name: Caption timing lab
+on: { push: { branches: [android-app], paths: [android/test/timing_lab.py] } }
+permissions: { contents: read }
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: |
+          sudo apt-get update -q; sudo apt-get install -y -q ffmpeg
+          pip install -q faster-whisper; pip install -q torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cpu; pip install -q "numpy<2.4"
+          git clone -q --depth 1 -b v1.9.6 https://github.com/ggml-org/whisper.cpp w
+          cmake -S w -B w/b -DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF > /dev/null; cmake --build w/b -j4 --target whisper-cli | tail -1
+          python android/test/timing_lab.py
