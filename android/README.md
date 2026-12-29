@@ -3,8 +3,8 @@
 Clip Engine running entirely on the phone: it downloads, transcribes, picks moments, tracks faces and renders on the device. No PC needed.
 
 ## Install
-1. On GitHub open **Actions**, then the newest green **Build Clip Engine for Android** run on the `android-app` branch (sign in to GitHub first).
-2. Under **Artifacts** download **ClipEngine-android**. It's a zip: open it in Files and tap the APK inside.
+1. On your phone, open https://github.com/rickbesada-netizen/ClipEngine-App2/releases/download/android/ClipEngine.apk (always the newest build that passed its tests).
+2. Tap the finished download.
 3. Android asks to allow installs from that app: allow it, then press Install. Play Protect may warn because the app isn't from the Play Store.
 
 Needs Android 8 or newer and a 64-bit phone. A newer APK installs over the old one and keeps your clips.
