@@ -39,13 +39,22 @@ def tap(text, swipe=False):
         rows = subprocess.run(["tesseract", str(out / "tap.png"), "-", "--psm", "11", "tsv"], capture_output=True, text=True).stdout.splitlines()[1:]
         hits = [r.split("\t") for r in rows if r.split("\t")[-1].strip().upper() == word]
         hits = [(int(h[6]) + int(h[8]) // 2, int(h[7]) + int(h[9]) // 2) for h in hits]
-        return hits and max((h for h in hits if h[1] < 700), default=None)
+        return max((h for h in hits if h[1] < 700), default=None)
+
+    def wait(*words):  # a busy emulator can take a while to draw the page
+        end = time.time() + 40
+        while time.time() < end:
+            for w in words:
+                if at := find(w):
+                    return at
+            time.sleep(1)
     if swipe:
-        at = find("ACCOUNTS") or find("CLIPS")
+        at = wait("ACCOUNTS", "CLIPS")
+        assert at, "the tabs never appeared"
         adb("shell", "input", "swipe", "900", str(at[1]), "60", str(at[1]), "200")
         adb("shell", "input", "swipe", "900", str(at[1]), "60", str(at[1]), "200")
         time.sleep(1)
-    at = find(text.upper())
+    at = wait(text.upper())
     assert at, f"no '{text}' on screen"
     adb("shell", "input", "tap", *map(str, at))
     time.sleep(2)
