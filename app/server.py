@@ -427,6 +427,163 @@ def queue_footage(parent: dict, videos: list):
     WAKE.set()
 
 
+# ---------------------------------------------------------------- Make clips for me: finds unused videos by itself
+AUTO_READY = 10  # "keep going" stops while this many clips are waiting to be posted
+AUTO_MIN_FREE = 5 * 1024 ** 3
+AUTO_NOTE: dict = {}  # campaign id -> what happened last
+AUTO_NEXT: dict = {}  # campaign id -> when to look again
+AUTO_LOCK = threading.Lock()
+
+
+def remember_source(cid: str, url: str):
+    camp = next((c for c in campaigns() if c["id"] == cid), None)
+    page = P.channel_page(url)
+    if camp and page and page not in [P.channel_page(s) for s in camp.get("sources", [])]:
+        update_campaign(cid, sources=[*camp.get("sources", []), page])
+
+
+def used_videos(cid: str) -> set:
+    with LOCK:
+        used = set(DB.get("auto_used", {}).get(cid, []))
+        used |= {P.video_key(x["url"]) for x in DB["jobs"] if x.get("campaign") == cid}
+        used |= {P.video_key(c.get("source_url") or "") for c in DB["clips"] if c.get("campaign") == cid}
+    return used
+
+
+def fresh_videos(cid: str, pages: list, count: int) -> list[dict]:
+    """The next videos from these channel pages that this campaign hasn't used, taking turns between channels."""
+    used, per_page, errors = used_videos(cid), [], []
+    for page in pages:
+        got: list = []
+        try:
+            for limit in (30, 150):
+                items = [i for i in P.list_source(page, limit, DB["settings"]) if i.get("url")]
+                got = [i for i in items if P.video_key(i["url"]) not in used and P.channel_page(i["url"]) is None]
+                if len(got) >= count or len(items) < limit:
+                    break
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+        # full streams take hours to download, so ready-made clips and normal videos go first
+        got.sort(key=lambda i: (i.get("kind") == "stream", (i.get("duration") or 0) > 3 * 3600))
+        per_page.append(got)
+    if errors and not any(per_page):
+        raise RuntimeError(friendly_error(errors[0]))
+    out, seen = [], set()
+    while len(out) < count and any(per_page):
+        for got in per_page:
+            if got and len(out) < count:
+                it = got.pop(0)
+                if P.video_key(it["url"]) not in seen:
+                    seen.add(P.video_key(it["url"]))
+                    out.append(it)
+    return out
+
+
+def queue_videos(cid: str, vids: list, settings: dict):
+    with LOCK:
+        used = DB.setdefault("auto_used", {}).setdefault(cid, [])
+        for v in vids:
+            nj = {"id": uuid.uuid4().hex[:8], "url": v["url"], "title": v.get("title") or v["url"], "campaign": cid,
+                  "settings": settings, "status": "queued", "progress": 0, "message": "Waiting", "created": time.time()}
+            DB["jobs"].append(nj)
+            QUEUE.append(nj["id"])
+            used.append(P.video_key(v["url"]))
+    save_db()
+    WAKE.set()
+
+
+def auto_clip(cid: str, count: int, settings: dict | None = None) -> int:
+    """Queues the campaign's next unused videos. Returns how many."""
+    with AUTO_LOCK:
+        camp = next((c for c in campaigns() if c["id"] == cid), None)
+        if not camp:
+            raise RuntimeError("That campaign no longer exists.")
+        if shutil.disk_usage(P.DATA).free < AUTO_MIN_FREE:
+            raise RuntimeError("Less than 5 GB is free on this PC. Free up some space first.")
+        s = dict(settings or {})
+        s["clips_per_video"] = max(1, min(3, int(s.get("clips_per_video") or DB["settings"]["clips_per_video"])))
+        with LOCK:
+            pasted = [x["url"] for x in DB["jobs"] if x.get("campaign") == cid]
+        links = [*camp.get("sources", []), *pasted]
+        pages = list(dict.fromkeys(p for p in map(P.channel_page, links) if p))
+        used = used_videos(cid)
+        bundles = [u for u in camp.get("sources", []) if (P.DRIVE_RX.search(u) or P.DIRECT_RX.match(u) or P.DROPBOX_RX.match(u))
+                   and P.video_key(u) not in used]
+        if bundles:  # footage the campaign supplies comes first
+            vids = [{"url": u, "title": "Campaign footage"} for u in bundles[:1]]
+        elif pages:
+            vids = fresh_videos(cid, pages, count)
+        else:
+            raise RuntimeError("This campaign has no channel to take videos from. Paste the creator's Twitch, YouTube or Kick "
+                               "page in the box below once and press Find clips. It is remembered after that.")
+        if vids:
+            queue_videos(cid, vids, s)
+        return len(vids)
+
+
+@APP.post("/api/auto/<cid>")
+def auto_start(cid):
+    body = request.get_json(force=True) or {}
+    try:
+        n = auto_clip(cid, max(1, min(10, int(body.get("count") or 3))), body.get("settings"))
+    except Exception as e:  # noqa: BLE001
+        return jsonify(error=str(e)[:400]), 400
+    if not n:
+        return jsonify(error="No unused videos left on this campaign's channels. Try again after their next upload or stream."), 400
+    AUTO_NOTE.pop(cid, None)
+    return jsonify(ok=True, queued=n)
+
+
+@APP.post("/api/auto/<cid>/keep")
+def auto_keep(cid):
+    on = bool((request.get_json(force=True) or {}).get("on"))
+    with LOCK:
+        keep = DB.setdefault("auto_keep", {})
+        if on:
+            keep[cid] = True
+        else:
+            keep.pop(cid, None)
+    AUTO_NOTE.pop(cid, None); AUTO_NEXT.pop(cid, None)
+    save_db()
+    return jsonify(ok=True)
+
+
+def auto_tick(now: float | None = None):
+    now = now or time.time()
+    ids = {c["id"] for c in campaigns()}
+    for cid in list(DB.get("auto_keep", {})):
+        if cid not in ids or AUTO_NEXT.get(cid, 0) > now:
+            continue
+        with LOCK:
+            if any(j["status"] in ("queued", "running", "cancelling") for j in DB["jobs"]):
+                return
+            ready = [c for c in DB["clips"] if c["campaign"] == cid and c.get("status") == "ready"]
+            last = [j for j in DB["jobs"] if j["campaign"] == cid][-2:]
+        if len(last) == 2 and all(j["status"] == "error" and now - j.get("finished", 0) < 1800 for j in last):
+            AUTO_NOTE[cid] = "The last videos failed (see Progress), so it is waiting 30 minutes before trying more."
+            continue  # don't burn through every video while something is wrong
+        if sum(clip_path(c).exists() for c in ready) >= AUTO_READY:
+            AUTO_NOTE[cid] = f"{AUTO_READY} or more clips are ready to post. It makes more once you've posted some."
+            continue
+        try:
+            n = auto_clip(cid, 2)
+            AUTO_NOTE[cid] = "" if n else "No unused videos right now. It looks again in 3 hours."
+            AUTO_NEXT[cid] = now + (120 if n else 3 * 3600)
+        except Exception as e:  # noqa: BLE001
+            AUTO_NOTE[cid] = f"{str(e)[:300]} It tries again in 30 minutes."
+            AUTO_NEXT[cid] = now + 1800
+
+
+def auto_loop():
+    time.sleep(20)
+    while True:
+        try:
+            auto_tick()
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
+        time.sleep(20)
+
+
 def process(j: dict):
     camp = campaign_by_id(j["campaign"])
     settings = {**DB["settings"], **j.get("settings", {}), **brand_settings(camp)}
@@ -498,6 +655,17 @@ def process(j: dict):
         progress(f"Added {slug}'s {what}. To choose others, press Browse next to the channel in Campaign sources "
                  f"(or add kick.com/{slug} as a source).", 1.0)
         WAKE.set()
+        return
+    page = P.channel_page(src_url)
+    if page:
+        progress("Finding the best videos on that channel", 0.05)
+        remember_source(camp["id"], src_url)
+        vids = fresh_videos(camp["id"], [page], 5)
+        if not vids:
+            raise RuntimeError("Every video found on that channel has already been used for this campaign.")
+        queue_videos(camp["id"], vids, j.get("settings", {}))
+        j["title"] = "Channel: " + re.sub(r"^https?://(www\.)?|\?.*$", "", page)
+        progress(f"Added {len(vids)} video{'s' if len(vids) != 1 else ''} from it. For more, press Make clips for me.", 1.0)
         return
     if re.match(r"^[a-zA-Z]:\\|^/|^\\\\", src_url) and not src_url.startswith("http"):
         path, meta = P.local_source(src_url)
@@ -866,6 +1034,7 @@ def state():
             clips = [{**{k: v for k, v in c.items() if k != "words"}, "here": clip_path(c).exists()} for c in DB["clips"]]
             return jsonify({"jobs": DB["jobs"][-40:], "clips": clips, "settings": DB["settings"], "campaign": DB.get("campaign"),
                             "campaigns": campaigns(), "can_caption": P.CAN_CAPTION, "now": time.time(),
+                            "auto_keep": DB.get("auto_keep", {}), "auto_note": AUTO_NOTE,
                             "data_dir": str(P.DATA), "version": APP_VERSION})
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
@@ -3188,6 +3357,7 @@ if __name__ == "__main__":
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     threading.Thread(target=worker, daemon=True).start()
+    threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=finder_loop, daemon=True).start()

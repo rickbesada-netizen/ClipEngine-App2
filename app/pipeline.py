@@ -53,9 +53,27 @@ _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 def run(cmd: list[str], cwd: str | Path | None = None) -> subprocess.CompletedProcess:
     p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW)
     if p.returncode != 0:
-        tail = "\n".join(p.stderr.strip().splitlines()[-6:])
-        raise RuntimeError(f"ffmpeg failed: {tail}")
+        raise RuntimeError(ffmpeg_problem(p.returncode, p.stderr or ""))
     return p
+
+
+def ffmpeg_problem(code: int, stderr: str) -> str:
+    """What went wrong in words. ffmpeg's last lines are often only its normal start-up text."""
+    low = stderr.lower()
+    try:
+        free = shutil.disk_usage(DATA).free
+    except Exception:  # noqa: BLE001
+        free = None
+    if "no space left" in low or (free is not None and free < 300 * 1024 * 1024):
+        return "ffmpeg failed: this PC's disk is full. Free up some space, then press Retry."
+    if "cannot allocate memory" in low or "malloc of size" in low:
+        return "ffmpeg failed: this PC ran out of memory. Close some other apps, then press Retry."
+    lines = [ln.strip() for ln in stderr.strip().splitlines()]
+    bad = [ln for ln in lines if re.search(r"error|invalid|failed|unable|could not|no such|denied", ln, re.I)]
+    if bad:
+        return "ffmpeg failed: " + " / ".join(bad[-3:])
+    return (f"ffmpeg failed: the video tool stopped suddenly without giving a reason (code {code & 0xFFFFFFFF:#x}). "
+            "Usually the PC was short of memory. Close some other apps, then press Retry.")
 
 
 def has_filter(name: str) -> bool:
@@ -147,6 +165,39 @@ def kick_list(slug: str, settings: dict, limit: int = 30) -> list[dict]:
     return out
 
 
+TWITCH_CHANNEL_RX = re.compile(
+    r"^https?://(?:www\.|m\.)?twitch\.tv/(?!(?:directory|videos|search|settings|downloads|p|clip)(?:[/?#]|$))(\w+)(?:/(clips|videos|about|schedule|home))?/?(\?[^#]*)?(?:#.*)?$", re.I)
+YT_CHANNEL_RX = re.compile(
+    r"^https?://(?:www\.|m\.)?youtube\.com/(?:(?:@[^/?#]+|(?:channel|c|user)/[^/?#]+)(?:/(?:videos|shorts|streams|featured))?/?|playlist)(?:\?[^#]*)?$", re.I)
+
+
+def channel_page(url: str) -> str | None:
+    """The page to list videos from, if url is a channel page (Twitch, YouTube, Kick). None for a single video."""
+    u = url.strip()
+    m = TWITCH_CHANNEL_RX.match(u)
+    if m:
+        name, tab, query = m.group(1), (m.group(2) or "").lower(), m.group(3) or ""
+        if tab == "videos":
+            return f"https://www.twitch.tv/{name}/videos{query}"
+        # a bare twitch.tv/name only works while they're live, so use their most-watched clips
+        return f"https://www.twitch.tv/{name}/clips" + (query if tab == "clips" and "range=" in query else "?range=all")
+    if YT_CHANNEL_RX.match(u):
+        return u
+    return u if kick_channel(u) else None
+
+
+def video_key(url: str) -> str:
+    """The same video gets the same key however its link is written."""
+    u = (url or "").strip()
+    m = re.search(r"(?:[?&]v=|youtu\.be/|/shorts/|/live/)([\w-]{11})", u)
+    if m:
+        return m.group(1)
+    if not re.match(r"https?://", u, re.I):
+        return u
+    m = re.search(r"[?&]clip=([\w-]+)", u)
+    return m.group(1) if m else re.split(r"[?#]", u)[0].rstrip("/").rsplit("/", 1)[-1]
+
+
 def list_source(url: str, limit: int, settings: dict) -> list[dict]:
     """Recent videos from a channel / playlist URL (or the single video)."""
     from yt_dlp import YoutubeDL
@@ -161,7 +212,9 @@ def list_source(url: str, limit: int, settings: dict) -> list[dict]:
             if it["kind"] == "clip":
                 it["title"] = f"[clip] {it['title']}"
         return items
-    if re.search(r"youtube\.com/@[^/]+/?$", u):
+    if TWITCH_CHANNEL_RX.match(u):
+        u = channel_page(u)
+    if re.search(r"youtube\.com/(@[^/?#]+|(channel|c|user)/[^/?#]+)/?$", u):
         u = u.rstrip("/") + "/videos"
     with YoutubeDL(ydl_opts(settings, {"extract_flat": "in_playlist", "playlistend": limit})) as y:
         info = y.extract_info(u, download=False)
@@ -201,6 +254,7 @@ def download(url: str, settings: dict, progress) -> tuple[Path, dict]:
         "outtmpl": str(DL_DIR / "%(extractor_key)s-%(id)s.%(ext)s"),
         "progress_hooks": [hook],
         "overwrites": False,
+        "playlist_items": "1",  # a page with many videos must never download them all
     }
 
     def attempt(st):
@@ -1014,6 +1068,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 # ---------------------------------------------------------------- render
+def run_render(cmd: list[str], work: Path):
+    """Runs a render. If ffmpeg dies, tries once more using far less memory (slower)."""
+    try:
+        return run(cmd, cwd=work)
+    except RuntimeError as first:
+        if "disk is full" in str(first):
+            raise
+        print("render failed, trying the low-memory way:", first, flush=True)
+    i = cmd.index("-ss")
+    gentle = [*cmd[:i], "-filter_complex_threads", "1", "-threads", "1", *cmd[i:-1], "-threads", "2", cmd[-1]]
+    return run(gentle, cwd=work)
+
+
 def render_clip(src: Path, info: dict, clip: dict, words: list[dict], settings: dict, out_path: Path, thumb: Path | None = None) -> dict:
     a, b = float(clip["start"]), float(clip["end"])
     w, h = info["w"], info["h"]
@@ -1067,10 +1134,10 @@ def render_clip(src: Path, info: dict, clip: dict, words: list[dict], settings: 
     if post:
         main = work / "main.mp4"
         cmd[-1] = str(main)
-        run(cmd, cwd=work)
+        run_render(cmd, work)
         append_video(main, post, out_path, work)
     else:
-        run(cmd, cwd=work)
+        run_render(cmd, work)
     thumb = thumb or out_path.with_suffix(".jpg")
     try:
         run([FFMPEG, "-y", "-ss", "1.0", "-i", str(out_path), "-frames:v", "1", "-vf", "scale=360:-2", str(thumb)])
