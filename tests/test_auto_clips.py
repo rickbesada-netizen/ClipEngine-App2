@@ -79,6 +79,30 @@ class Auto(unittest.TestCase):
         S.auto_clip(CID, 3)
         self.assertEqual(self.urls()[1:], ["Clip0", "Clip1", "Clip2"])
 
+    def test_campaigns_take_turns(self):
+        S.LAST_TURN.clear()
+        S.DB["jobs"] = [{"id": f"{c}{i}", "campaign": c, "status": "queued", "url": "u"} for c, n in (("a", 4), ("b", 2)) for i in range(n)]
+        S.QUEUE.extend(j["id"] for j in S.DB["jobs"])
+        got = []
+        while S.QUEUE:
+            got.append(S.next_job()); time.sleep(0.002)
+        self.assertEqual(got, ["a0", "b0", "a1", "b1", "a2", "a3"])
+
+    def test_each_campaign_keeps_its_own_amounts(self):
+        S.DB["camp_amounts"] = {}
+        before = dict(S.DB["settings"])
+        c = S.APP.test_client()
+        c.post("/api/settings", json={"campaign": CID, "settings": {"videos": 100, "min_len": 10, "max_len": 12}})
+        self.assertEqual((S.amounts_for(CID)["videos"], S.amounts_for(CID)["max_len"]), (100, 12))
+        self.assertEqual((S.amounts_for("other")["videos"], S.amounts_for("other")["max_len"]), (5, 45))
+        self.assertEqual(S.DB["settings"], before)
+
+    def test_long_list_never_hides_another_campaign(self):
+        S.DB["jobs"] = [{"id": "x", "campaign": "b", "status": "running"}] + [{"id": str(i), "campaign": "a", "status": "queued"} for i in range(100)]
+        shown, left = S.jobs_to_show()
+        self.assertEqual(shown[0]["id"], "x")
+        self.assertEqual(left["a"]["waiting"], 100)
+
     def test_no_channel_is_explained(self):
         self.camps[0]["sources"] = []
         r = S.APP.test_client().post(f"/api/auto/{CID}", json={"count": 3})

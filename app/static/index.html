@@ -233,6 +233,7 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       </div>
       <div class="panel">
         <h2>2 · Progress</h2>
+        <p class="hint" id="jobs-note" hidden></p>
         <div class="jobs" id="jobs"></div>
       </div>
     </div>
@@ -686,9 +687,28 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
 });
 
 /* campaign */
+const drafts = {};  // links typed but not started yet, per campaign
+function readAmounts(){
+  return { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+}
+function showAmounts(){
+  const a = (S.amounts || {})[campaign.id] || {};
+  $('#q-videos').value = a.videos || 5; $('#q-n').value = a.clips_per_video || 4; $('#q-min').value = a.min_len || 20; $('#q-max').value = a.max_len || 45; $('#q-layout').value = a.layout || 'auto';
+}
+['#q-videos', '#q-n', '#q-min', '#q-max', '#q-layout'].forEach(q => $(q).addEventListener('input', () => {
+  if (!campaign) return; const settings = readAmounts();
+  (S.amounts = S.amounts || {})[campaign.id] = settings;
+  api('/api/settings', { settings, campaign: campaign.id }).catch(e => toast(e.message));
+}));
 function setCampaign(id){
   const changed = !campaign || campaign.id !== id;
+  if (campaign && changed) drafts[campaign.id] = $('#urls').value;
   campaign = S.campaigns.find(c => c.id === id) || S.campaigns[0];
+  if (changed){ // nothing from the last campaign stays on the page
+    $('#picker').hidden = true; $('#pick-list').innerHTML = '';
+    $('#urls').value = drafts[campaign.id] || '';
+    showAmounts(); jobSig = null; renderJobs();
+  }
   if (changed && typeof loadYT === 'function') loadYT().then(() => { if (S) renderClips(true); });
   $('#campaign').value = campaign.id; renderAuto(); $('#pay').textContent = campaign.pay || '';
   const box = $('#sources'); box.innerHTML = '';
@@ -723,7 +743,7 @@ $('#campaign').onchange = e => { setCampaign(e.target.value); api('/api/settings
 
 const isBundle = u => /(drive|docs)\.google\.com\//i.test(u) || /^https?:\/\/\S+?\.(zip|mp4|mov|mkv|webm|m4v|png|jpe?g|webp)(\?\S*)?$/i.test(u);
 async function getFootage(urls){
-  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = readAmounts();
   try { await api('/api/jobs', { urls, campaign: campaign.id, settings }); toast('Getting ' + urls.length + ' link' + (urls.length > 1 ? 's' : '') + '. Videos get clipped; banners and roll videos are saved to this campaign.'); poll(); }
   catch (e) { toast(e.message); }
 }
@@ -767,9 +787,11 @@ $('#brand-file').onchange = e => {
   x.send(f);
 };
 async function browse(url, btn){
+  const cid = campaign && campaign.id;
   btn.disabled = true; btn.textContent = 'Loading…';
   try {
     const r = await api('/api/list', { url, limit: 20 });
+    if (!campaign || campaign.id !== cid) return;  // they moved to another campaign while it was loading
     const list = $('#pick-list'); list.innerHTML = '';
     r.items.forEach(it => {
       const l = el('label'); const c = el('input'); c.type = 'checkbox'; c.value = it.url;
@@ -794,7 +816,7 @@ $('#pick-add').onclick = () => {
 $('#auto-go').onclick = async () => {
   if (!campaign){ toast("Clip Engine hasn't loaded your campaigns yet."); return; }
   const b = $('#auto-go'), cid = campaign.id;
-  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = readAmounts();
   if (settings.max_len <= settings.min_len){ toast('Max seconds must be more than min seconds'); return; }
   b.disabled = true; b.textContent = 'Finding videos…';
   const note = $('#auto-note'); note.hidden = true; autoErr = null;
@@ -807,7 +829,7 @@ $('#auto-go').onclick = async () => {
 };
 $('#auto-keep').onchange = e => {
   const on = e.target.checked, cid = campaign && campaign.id; if (!cid) return; keepBusy = true;
-  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = readAmounts();
   api('/api/settings', { settings, campaign: cid }).then(() => api('/api/auto/' + encodeURIComponent(cid) + '/keep', { on }))
     .then(() => { (S.auto_keep = S.auto_keep || {})[cid] = on; toast(on ? 'On. It makes clips while Clip Engine is open. Nothing is posted without you.' : 'Off'); poll(); }).catch(er => toast(er.message)).finally(() => { keepBusy = false; renderAuto(); });
 };
@@ -853,7 +875,7 @@ $('#start').onclick = async () => {
   const ticked = [...document.querySelectorAll('#pick-list input:checked')].map(c => c.value);
   const urls = [...new Set([...$('#urls').value.split(/\n/).map(s => s.trim()).filter(Boolean), ...ticked])];
   if (!urls.length){ toast('Tick some videos in the list, or paste links, first.'); return; }
-  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = readAmounts();
   if (settings.max_len <= settings.min_len){ toast('Max seconds must be more than min seconds'); return; }
   try {
     await api('/api/settings', { settings, campaign: campaign.id });
@@ -865,7 +887,6 @@ $('#start').onclick = async () => {
 /* settings */
 function bindSettings(){
   const s = S.settings;
-  $('#q-videos').value = s.videos || 5; $('#q-n').value = s.clips_per_video; $('#q-min').value = s.min_len; $('#q-max').value = s.max_len; $('#q-layout').value = s.layout;
   $('#s-model').value = s.whisper_model; $('#s-height').value = String(s.max_height); $('#s-captions').value = s.captions ? '1' : '0';
   $('#s-upper').value = (s.caption_style || {}).upper === false ? '0' : '1'; $('#s-hook').value = s.hook_overlay ? '1' : '0';
   $('#s-cookies').value = s.cookies_browser || 'none'; $('#s-cookiefile').value = s.cookies_file || '';
@@ -892,15 +913,20 @@ $('#open-folder').onclick = () => api('/api/open', { campaign: campaign.id }).ca
 /* jobs */
 function renderJobs(){
   renderAuto();
-  const jobs = S.jobs.slice().reverse();
-  const sig = JSON.stringify(jobs.map(j => [j.id, j.status, j.progress, j.message, j.title]));
+  // only this campaign's videos: the one being made, then what's next, then finished ones
+  const jobs = S.jobs.filter(j => campaign && j.campaign === campaign.id);
+  const left = S.left || {}, here = campaign && left[campaign.id];
+  const others = S.campaigns.filter(c => campaign && c.id !== campaign.id && left[c.id]).map(c => c.name + ' (' + (left[c.id].running + left[c.id].waiting) + ' left)');
+  const bits = [];
+  if (here && here.waiting) bits.push(here.waiting + ' video' + (here.waiting > 1 ? 's' : '') + ' waiting.');
+  if (others.length) bits.push('Also working on: ' + others.join(', ') + '. Campaigns take turns.');
+  $('#jobs-note').textContent = bits.join(' '); $('#jobs-note').hidden = !bits.length;
+  const sig = (campaign && campaign.id) + JSON.stringify(jobs.map(j => [j.id, j.status, j.progress, j.message, j.title]));
   if (sig === jobSig) return; jobSig = sig;
   const box = $('#jobs'); box.innerHTML = '';
   if (!jobs.length){ box.append(el('p', 'empty', 'Pick videos from the sources on the left, or paste links, then press Find clips. Or press Make clips for me. Each video shows its progress here.')); return; }
   jobs.forEach(j => {
     const d = el('div', 'job ' + j.status);
-    const cn = (S.campaigns.find(c => c.id === j.campaign) || {}).name;
-    if (cn) d.append(el('span', 'tag', cn));
     d.append(el('div', 't', j.title || j.url));
     const tr = el('div', 'track'); const i = el('i'); i.style.width = Math.round((j.status === 'done' ? 1 : j.progress || 0) * 100) + '%'; tr.append(i); d.append(tr);
     d.append(el('div', 'm', ({ queued: 'Waiting', running: '', cancelling: 'Stopping…', stopped: '', error: '', done: '' }[j.status] || '') + (j.status === 'queued' ? '' : (j.message || ''))));
@@ -919,7 +945,9 @@ function renderDue(){
   const box = $('#due'); box.innerHTML = '';
   const now = Date.now() / 1000 - skew;
   const due = [];
-  S.clips.forEach(c => (c.posts || []).forEach(p => { const d = deadline(p, c); if (d && !p.submitted) due.push({ c, p, d }); }));
+  S.clips.filter(c => campaign && c.campaign === campaign.id).forEach(c => (c.posts || []).forEach(p => { const d = deadline(p, c); if (d && !p.submitted) due.push({ c, p, d }); }));
+  const late = S.campaigns.filter(x => campaign && x.id !== campaign.id && S.clips.some(c => c.campaign === x.id && (c.posts || []).some(p => deadline(p, c) && !p.submitted)));
+  if (late.length) box.append(el('p', 'hint', 'Links also need submitting in: ' + late.map(x => x.name).join(', ')));
   if (!due.length) return;
   const b = el('div', 'due'); b.append(el('strong', null, 'Submit these links in Whop Content Rewards'));
   due.sort((x, y) => x.d - y.d).forEach(({ c, p, d }) => {

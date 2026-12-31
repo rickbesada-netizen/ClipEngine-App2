@@ -368,6 +368,51 @@ def recover_clips():
 
 # ---------------------------------------------------------------- worker
 QUEUE: list[str] = []
+LAST_TURN: dict = {}  # campaign id -> when it last had a video worked on
+AMOUNTS = ("videos", "clips_per_video", "min_len", "max_len", "layout")
+
+
+def amounts_for(cid: str) -> dict:
+    """Each campaign keeps its own amounts. One that has none yet uses those of its last videos, then the defaults."""
+    out = {k: DEFAULT_SETTINGS[k] for k in AMOUNTS}
+    own = DB.get("camp_amounts", {}).get(cid)
+    if own is None:
+        own = next((j.get("settings") or {} for j in reversed(DB["jobs"]) if j.get("campaign") == cid and j.get("settings")), {})
+    out.update({k: own[k] for k in AMOUNTS if own.get(k)})
+    return out
+
+
+def next_job() -> str | None:
+    """Campaigns take turns, so a new one never waits behind another's long list."""
+    with LOCK:
+        best = None
+        for jid in QUEUE:
+            j = job(jid)
+            turn = LAST_TURN.get(j["campaign"], 0) if j else 0
+            if best is None or turn < best[0]:
+                best = (turn, jid, j)
+        if not best:
+            return None
+        QUEUE.remove(best[1])
+        if best[2]:
+            LAST_TURN[best[2]["campaign"]] = time.time()
+        return best[1]
+
+
+def jobs_to_show() -> tuple[list, dict]:
+    """Every campaign's own videos (what's running, what's next, what finished lately) and how many each has left."""
+    by: dict = {}
+    for j in DB["jobs"]:
+        by.setdefault(j.get("campaign"), []).append(j)
+    show, left = [], {}
+    for cid, js in by.items():
+        run = [j for j in js if j["status"] in ("running", "cancelling")]
+        wait = [j for j in js if j["status"] == "queued"]
+        ended = [j for j in js if j["status"] not in ("running", "cancelling", "queued")]
+        show += run + wait[:30] + ended[::-1][:20]
+        if run or wait:
+            left[cid] = {"running": len(run), "waiting": len(wait)}
+    return show, left
 WAKE = threading.Event()
 
 
@@ -507,7 +552,7 @@ def auto_clip(cid: str, count: int, settings: dict | None = None) -> int:
             raise RuntimeError("That campaign no longer exists.")
         if shutil.disk_usage(P.DATA).free < AUTO_MIN_FREE:
             raise RuntimeError("Less than 5 GB is free on this PC. Free up some space first.")
-        s = dict(settings or {})
+        s = {**amounts_for(cid), **(settings or {})}
         with LOCK:
             pasted = [x["url"] for x in DB["jobs"] if x.get("campaign") == cid]
         links = [*camp.get("sources", []), *pasted]
@@ -531,7 +576,7 @@ def auto_clip(cid: str, count: int, settings: dict | None = None) -> int:
 def auto_start(cid):
     body = request.get_json(force=True) or {}
     try:
-        n = auto_clip(cid, video_count(body.get("count") or DB["settings"].get("videos")), body.get("settings"))
+        n = auto_clip(cid, video_count(body.get("count") or amounts_for(cid)["videos"]), body.get("settings"))
     except Exception as e:  # noqa: BLE001
         return jsonify(error=str(e)[:400]), 400
     if not n:
@@ -772,7 +817,7 @@ def worker():
         WAKE.wait(1.0)
         WAKE.clear()
         while QUEUE:
-            jid = QUEUE.pop(0)
+            jid = next_job()
             j = job(jid)
             if not j or j["status"] != "queued":
                 continue
@@ -1038,7 +1083,8 @@ def state():
     try:
         with LOCK:
             clips = [{**{k: v for k, v in c.items() if k != "words"}, "here": clip_path(c).exists()} for c in DB["clips"]]
-            return jsonify({"jobs": DB["jobs"][-40:], "clips": clips, "settings": DB["settings"], "campaign": DB.get("campaign"),
+            shown, left = jobs_to_show()
+            return jsonify({"jobs": shown, "left": left, "amounts": {c["id"]: amounts_for(c["id"]) for c in campaigns()}, "clips": clips, "settings": DB["settings"], "campaign": DB.get("campaign"),
                             "campaigns": campaigns(), "can_caption": P.CAN_CAPTION, "now": time.time(),
                             "auto_keep": DB.get("auto_keep", {}), "auto_note": AUTO_NOTE,
                             "data_dir": str(P.DATA), "version": APP_VERSION})
@@ -1122,7 +1168,12 @@ def ollama():
 def set_settings():
     body = request.get_json(force=True) or {}
     with LOCK:
-        DB["settings"].update({k: v for k, v in body.get("settings", {}).items() if k in DEFAULT_SETTINGS})
+        new = {k: v for k, v in body.get("settings", {}).items() if k in DEFAULT_SETTINGS}
+        if body.get("campaign"):
+            mine = {k: new.pop(k) for k in AMOUNTS if k in new}
+            if mine:
+                DB.setdefault("camp_amounts", {})[body["campaign"]] = {**amounts_for(body["campaign"]), **mine}
+        DB["settings"].update(new)
         if body.get("campaign"):
             DB["campaign"] = body["campaign"]
     save_db()
