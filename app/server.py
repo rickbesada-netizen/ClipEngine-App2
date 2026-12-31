@@ -930,7 +930,7 @@ def match_posts(camp_id: str) -> dict:
     camp = campaign_by_id(camp_id)
     srcs = {_norm_channel(u) for u in camp.get("sources", []) if "youtube.com" in u}
     if _norm_channel(url) in srcs:
-        return {"error": f"That's {camp['name']}'s own channel, the one you clip FROM. Put the channel YOU upload your clips to here (your clip channel, e.g. @{camp.get('handle_base') or 'yourname'}clipsdaily)."}
+        return {"error": f"That's {camp['name']}'s own channel, the one you clip FROM. Put the channel YOU upload your clips to here (your clip channel, e.g. @{_campaign_names(camp)['handles'][0]})."}
     try:
         items = P.list_source(url + "/shorts", 40, DB["settings"])
     except Exception as e:  # noqa: BLE001
@@ -1416,16 +1416,56 @@ def cleanup():
 
 
 # ---------------------------------------------------------------- account setup helpers
+_NAME_FILLER = {"clips", "clip", "clipping", "twitch", "kick", "youtube", "yt", "tiktok", "stream", "streams", "streamer",
+                "highlights", "highlight", "campaign", "campaigns", "official", "the", "daily", "moments", "shorts",
+                "reels", "best", "of", "podcast", "vods", "vod", "live", "fan", "page", "new"}
+
+
+def _name_core(name: str) -> str:
+    """The creator's name inside a campaign name: "Irubyana Twitch Clips" -> "Irubyana",
+    "Card Breaks with Emma Roberts" -> "Emma Roberts"."""
+    m = re.split(r"\s+(?:with|by|ft\.?|feat\.?|featuring)\s+", name or "", maxsplit=1, flags=re.I)
+    if len(m) == 2 and m[1].strip():
+        name = m[1]
+    words = re.findall(r"[A-Za-z0-9']+", name or "")
+    core = [w for w in words if w.lower() not in _NAME_FILLER]
+    return " ".join(core or words) or "Creator"
+
+
+def _slug_fit(words, limit=16) -> str:
+    """Joins words into a handle part of at most `limit` characters, dropping whole words, not cutting them."""
+    out = ""
+    for w in (re.sub(r"[^a-z0-9]", "", x.lower()) for x in words):
+        if w and len(out) + len(w) <= limit:
+            out += w
+    return out or re.sub(r"[^a-z0-9]", "", "".join(words).lower())[:limit]
+
+
 def _campaign_names(camp: dict) -> dict:
+    """Display names, handles and bio for the clip accounts, always from the campaign's current name
+    (a campaign renamed after it was made keeps no trace of its old name)."""
     name = camp.get("name") or "Creator"
-    base = camp.get("handle_base") or re.sub(r"[^a-z0-9]", "", name.lower()) or "clips"
+    core = _name_core(name)
+    words = core.split()
+    base = _slug_fit(words) or "clips"
+    first = _slug_fit(words[:1])
+    show = re.split(r"\s+(?:with|by|ft\.?|feat\.?|featuring)\s+", name, maxsplit=1, flags=re.I)
+    show_base = _slug_fit([w for w in show[0].split() if w.lower() not in _NAME_FILLER]) if len(show) == 2 else ""
     niche = camp.get("niche") or "Best moments, quotes and funny clips"
-    handles = [f"{base}clipsdaily", f"{base}clips", f"{base}.clips", f"{base}moments", f"daily{base}clips",
-               f"{base}highlights", f"{base}daily", f"best.of.{base}", f"{base}reels", f"{base}_vault"]
-    displays = [f"{name} Clips Daily", f"{name} Clips", f"{name} Moments", f"Best of {name}", f"{name} Highlights", f"Daily {name}"]
-    bio = f"Daily clips of {name}. {niche}. Fan page, not affiliated."
-    yt_desc = (f"The best moments from {name}, clipped daily. {niche}.\n\n"
-               f"This is a fan clip channel and isn't run by {name}. New Shorts every day.")
+    handles = [f"{base}clips", f"{base}clipsdaily", f"{base}.clips", f"{base}moments", f"daily{base}clips",
+               f"{base}highlights", f"{base}daily", f"best.of.{base}", f"{base}reels", f"{base}_vault",
+               f"{base}clipped", f"its{base}clips"]
+    extra = [h for h in (f"{first}clips" if first and first != base else "", f"{show_base}clips" if show_base else "",
+                         f"{show_base}.{first}" if show_base and first else "") if h]
+    handles[2:2] = extra
+    handles = list(dict.fromkeys(h[:30] for h in handles))[:12]
+    displays = [f"{core} Clips", f"{core} Clips Daily", f"{core} Moments", f"Best of {core}", f"{core} Highlights", f"Daily {core}"]
+    if len(show) == 2:
+        displays.insert(1, show[0].strip() + " Clips")
+    displays = list(dict.fromkeys(displays))[:7]
+    bio = f"Daily clips of {core}. {niche}. Fan page, not affiliated."
+    yt_desc = (f"The best moments from {core}, clipped daily. {niche}.\n\n"
+               f"This is a fan clip channel and isn't run by {core}. New Shorts every day.")
     return {"handles": handles, "displays": displays, "bio": bio, "youtube_description": yt_desc}
 
 
