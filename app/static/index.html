@@ -35,6 +35,7 @@ textarea{width:100%;resize:vertical}
 .tabs button{font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:.04em;text-transform:uppercase;background:none;border:0;border-bottom:3px solid transparent;color:var(--muted);padding:6px 14px 8px;cursor:pointer;white-space:nowrap;margin-bottom:-3px}
 .tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--accent)}
 .tabs .n{font-family:var(--mono);font-size:12px;margin-left:4px}
+@media (max-width:700px){.tabs{flex-wrap:wrap;overflow:visible;row-gap:4px}.tabs button{font-size:15px;padding:6px 9px 8px}}
 main{max-width:1280px;margin:0 auto;padding:20px}
 .grid{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:20px;align-items:start}
 @media (max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
@@ -430,6 +431,22 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
           <div class="row"><button class="btn" id="sync-go" type="button">Sync now</button><button class="btn" id="sync-out-btn" type="button">Sign out</button></div>
         </div>
       </div>
+      <div class="panel" style="grid-column:1/-1" id="dev-panel">
+        <h2>Your devices</h2>
+        <p class="hint">Use this Clip Engine from your phone or any other laptop: it's the same app, with the same campaigns, clips and buttons. The computer it runs on does the work, so leave that one on (it can run 24/7 with the lid closed). Clips you make from any device keep going even when that device is off.</p>
+        <ol class="hint" style="padding-left:18px;margin:6px 0">
+          <li>Set a password here (other devices sign in with it, once).</li>
+          <li>Install the free <a href="https://tailscale.com/download" target="_blank" rel="noopener">Tailscale</a> app on this computer and on your phone or laptop, and sign in to the same Tailscale account on both. That lets them reach this computer from anywhere, privately.</li>
+          <li>On the other device, open the Tailscale address below and sign in. Tip: add it to your phone's home screen.</li>
+        </ol>
+        <div class="row"><input type="password" id="dev-pw" placeholder="New password (6+ characters)" style="flex:1;min-width:180px">
+          <button class="go" id="dev-pw-save" type="button">Set password</button></div>
+        <p class="hint" id="dev-pw-msg"></p>
+        <div id="dev-addr"></div>
+        <div class="row" id="dev-startup-row" hidden><label class="hint" style="margin:0"><input type="checkbox" id="dev-startup"> Start Clip Engine when Windows starts (for a computer that runs it 24/7)</label></div>
+        <p class="hint">The first time, Windows may ask whether Clip Engine may use the network: press <b>Allow</b>. Signing in to a new account inside a Trickster profile opens a window on this computer; to see it from elsewhere, use a remote-desktop app such as Chrome Remote Desktop.</p>
+        <div id="dev-list"></div>
+      </div>
       <div class="panel" style="grid-column:1/-1" id="upd-panel">
         <h2>App updates</h2>
         <p class="hint">Clip Engine checks for a new version every 20 minutes. With automatic updates on, it installs the new version by itself as soon as no clips are being made or uploaded, and this page reloads on its own after about a minute. Your clips and settings stay. Works for both the installed and the stand-alone ClipEngine.exe.</p>
@@ -578,9 +595,12 @@ const api = async (path, body, method, timeoutMs) => {
   catch (e) { throw new Error(e.name === 'AbortError' ? 'Clip Engine is not answering' : 'Clip Engine is not running'); }
   finally { clearTimeout(tm); }
   let j = {}; try { j = await r.json(); } catch (e) {}
+  if (r.status === 401 && IS_REMOTE){ location.href = '/login'; }
   if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
   return j;
 };
+/* Opened from a phone or another laptop (signed in), not on the computer Clip Engine runs on */
+const IS_REMOTE = !['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname);
 function toast(m){ const t = $('#toast'); t.textContent = m; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => t.hidden = true, 2800); }
 
 /* Installed Windows builds check GitHub for updates, without interrupting clips.
@@ -649,6 +669,54 @@ $('#upd-check').onclick = async () => {
   m.textContent = 'Installing build ' + st.latest + '... this page reloads by itself in about a minute.';
   startClipEngineUpdate(false);
 };
+
+/* Your devices: password, addresses, signed-in devices, start with Windows */
+async function loadDevices(){
+  let d; try { d = await api('/api/devices'); } catch (e) { return; }
+  $('#dev-pw-msg').textContent = d.has_password ? 'A password is set. Setting a new one keeps devices that are already signed in, unless you tick below.' : 'No password yet: other devices can\u2019t sign in until you set one.';
+  const a = $('#dev-addr'); a.innerHTML = '';
+  if (d.addresses.length){ a.append(el('div', 'lbl', 'Open Clip Engine on your other devices at'));
+    d.addresses.forEach(x => { const r = el('div', 'row'); r.style.cssText = 'align-items:center;flex-wrap:wrap;gap:6px 10px';
+      const u = el('b', 'mono', x.url); u.style.cssText = 'word-break:break-all;flex:1 1 220px';
+      const cp = el('button', 'btn', 'Copy'); cp.type = 'button'; cp.onclick = () => copy(x.url);
+      r.append(u, cp, el('span', 'hint', x.kind)); a.append(r); });
+    if (!d.addresses.some(x => x.kind === 'tailscale')) a.append(el('p', 'hint', 'No Tailscale address yet: install Tailscale on this computer to use Clip Engine away from home. The home-network address only works on the same Wi-Fi.')); }
+  $('#dev-startup-row').hidden = !d.startup_possible; $('#dev-startup').checked = d.startup;
+  const l = $('#dev-list'); l.innerHTML = '';
+  if (d.devices.length){ l.append(el('div', 'lbl', 'Signed-in devices'));
+    d.devices.forEach(x => { const r = el('div', 'row'); r.style.alignItems = 'center';
+      r.append(el('span', 'hint', (x.device || 'Device') + ' \u00b7 ' + (x.ip || '') + ' \u00b7 last used ' + new Date((x.last || 0) * 1000).toLocaleString() + (x.me ? ' (this one)' : '')));
+      const so = el('button', 'btn', 'Sign out'); so.type = 'button';
+      so.onclick = async () => { await api('/api/devices', { sign_out: x.id }).catch(e => toast(e.message)); if (x.me) location.href = '/login'; else loadDevices(); };
+      r.append(so); l.append(r); }); }
+}
+$('#dev-pw-save').onclick = async () => {
+  const pw = $('#dev-pw').value; if (pw.length < 6){ toast('Use at least 6 characters'); return; }
+  try { await api('/api/devices', { password: pw, sign_out_others: confirm('Also sign out every other device that\u2019s signed in now?') }); $('#dev-pw').value = ''; toast('Password set'); loadDevices(); } catch (e) { toast(e.message); }
+};
+$('#dev-startup').onchange = () => api('/api/devices', { startup: $('#dev-startup').checked }).then(() => toast($('#dev-startup').checked ? 'Clip Engine now starts with Windows' : 'Clip Engine won\u2019t start with Windows')).catch(e => { toast(e.message); loadDevices(); });
+setTimeout(loadDevices, 2500);
+
+/* On another device, a Google/TikTok/Meta sign-in ends on a page that can't load there: one paste finishes it */
+function remoteFinishBar(){
+  if (!IS_REMOTE || $('#remote-finish')) { if ($('#remote-finish')) $('#remote-finish').hidden = false; return; }
+  const bar = el('div', 'signin-box'); bar.id = 'remote-finish';
+  bar.style.cssText = 'position:fixed;left:10px;right:10px;bottom:10px;z-index:50;box-shadow:0 4px 18px rgba(0,0,0,.25)';
+  bar.append(el('b', '', 'Finishing a sign-in on this device?'));
+  bar.append(el('p', 'hint', 'After you press Allow, the page you land on won\u2019t load here ("can\u2019t be reached"). That\u2019s normal: copy that page\u2019s address and paste it below.'));
+  const r = el('div', 'row'); const inp = el('input', 'mono'); inp.placeholder = 'Paste the address here'; inp.style.flex = '1'; inp.style.minWidth = '0';
+  const go = el('button', 'go', 'Finish'); go.type = 'button';
+  go.onclick = () => api('/api/oauth/finish', { url: inp.value }).then(x => { toast(x.campaign + ' is connected to ' + x.platform); bar.hidden = true; inp.value = '';
+    try { loadYT(); loadMeta(); loadTT(); loadPlatforms(); } catch (e) {} }).catch(e => toast(e.message));
+  const x = el('button', 'btn', 'Close'); x.type = 'button'; x.onclick = () => { bar.hidden = true; };
+  r.append(inp, go, x); bar.append(r); document.body.append(bar);
+}
+const SIGNIN_RX = /accounts\.google\.com\/o\/oauth2|tiktok\.com\/v2\/auth|facebook\.com\/.*dialog\/oauth|instagram\.com\/oauth/;
+if (IS_REMOTE){
+  const _open = window.open.bind(window);
+  window.open = (u, ...rest) => { if (SIGNIN_RX.test(String(u || ''))) remoteFinishBar(); return _open(u, ...rest); };
+  document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[href]'); if (a && SIGNIN_RX.test(a.href)) remoteFinishBar(); }, true);
+}
 $('#upd-auto').onchange = () => api('/api/settings', { settings: { auto_update: $('#upd-auto').checked } }).then(() => toast($('#upd-auto').checked ? 'Updates install by themselves' : 'Updates wait for you')).catch(e => toast(e.message));
 /* Reload this page by itself when Clip Engine restarts on a new version */
 let CE_BUILD = null, CE_DOWN = 0;
@@ -667,7 +735,10 @@ setInterval(ceHeartbeat, 5000);
 setTimeout(checkClipEngineUpdate, 2500);
 setInterval(checkClipEngineUpdate, 20 * 60 * 1000);
 
-async function copy(text){ try { await navigator.clipboard.writeText(text); toast('Copied'); } catch (e) { toast('Copy failed. Select the text and press Ctrl+C.'); } }
+async function copy(text){
+  try { await navigator.clipboard.writeText(text); toast('Copied'); return; } catch (e) {}
+  try { const t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0'; document.body.append(t); t.select(); t.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); t.remove(); toast(ok ? 'Copied' : 'Copy failed. Select the text and copy it.'); } catch (e) { toast('Copy failed. Select the text and copy it.'); } }
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const fmt = s => { s = Math.max(0, s || 0); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = Math.floor(s % 60); return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
 const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -908,7 +979,7 @@ async function loadOllama(){
   } catch (e) {}
 }
 $('#cleanup').onclick = async () => { try { const r = await api('/api/cleanup', {}); toast('Freed ' + r.freed_mb + ' MB'); } catch (e) { toast(e.message); } };
-$('#open-folder').onclick = () => api('/api/open', { campaign: campaign.id }).catch(e => toast(e.message));
+$('#open-folder').onclick = () => IS_REMOTE ? toast('That folder is on the computer Clip Engine runs on. Use Download on each clip to get it on this device.') : api('/api/open', { campaign: campaign.id }).catch(e => toast(e.message));
 
 /* jobs */
 function renderJobs(){
@@ -1015,7 +1086,9 @@ function clipCard(c){
   if (missing.length) m.append(el('p', 'notice', 'Caption is missing ' + missing.join(' ')));
   const acts = el('div', 'row');
   const b1 = el('button', 'btn', 'Copy caption'); b1.type = 'button'; b1.onclick = () => copy(ta.value); acts.append(b1);
-  if (c.here !== false){ const b2 = el('button', 'btn', 'Show file'); b2.type = 'button'; b2.onclick = () => api('/api/open', { file: c.file }).catch(e => toast(e.message)); acts.append(b2); }
+  if (c.here !== false){
+    if (IS_REMOTE){ const b2 = el('a', 'btn', 'Download'); b2.href = '/clips/' + String(c.file).split(/[\\/]/).map(encodeURIComponent).join('/'); b2.setAttribute('download', ''); acts.append(b2); }
+    else { const b2 = el('button', 'btn', 'Show file'); b2.type = 'button'; b2.onclick = () => api('/api/open', { file: c.file }).catch(e => toast(e.message)); acts.append(b2); } }
   if (c.source_url && /^https?:/.test(c.source_url)){ const b3 = el('a', 'btn', 'Watch source'); b3.href = c.source_url + (c.source_url.includes('youtube.com/watch') ? '&t=' + Math.floor(c.start) + 's' : ''); b3.target = '_blank'; b3.rel = 'noopener'; acts.append(b3); }
   const b4 = el('button', 'btn', 'Delete'); b4.type = 'button'; b4.onclick = () => { if (b4.dataset.sure){ api('/api/clips/' + c.id, null, 'DELETE').then(poll); } else { b4.dataset.sure = 1; b4.textContent = 'Click again to delete'; } }; acts.append(b4);
   m.append(acts);
@@ -1450,7 +1523,7 @@ $('#yt-batch').onclick = async () => {
   const b = $('#yt-batch'); b.disabled = true;
   try {
     const r = await api('/api/ytbatch', { campaign: campaign.id });
-    $('#yt-batch-msg').textContent = r.count + ' clip' + (r.count > 1 ? 's' : '') + ' ready in the folder that just opened.';
+    $('#yt-batch-msg').textContent = r.count + ' clip' + (r.count > 1 ? 's' : '') + (IS_REMOTE ? ' ready in a folder on the computer Clip Engine runs on (or download each clip from the Clips tab).' : ' ready in the folder that just opened.');
     $('#yt-defaults').value = r.defaults; $('#yt-tags').value = r.tags; $('#yt-defaults-box').open = true;
     loadWatch(); poll(true);
   } catch (e) { $('#yt-batch-msg').textContent = e.message; }

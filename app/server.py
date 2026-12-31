@@ -1059,6 +1059,194 @@ def index():
     return send_from_directory(P.APP_DIR / "static", "index.html")
 
 
+# ---------------------------------------------------------------- other devices (phone, other laptops)
+# Clip Engine listens on the whole network, but only this computer gets in without signing in. Every other device
+# signs in once with the password set on this computer, then gets the same app.
+import hashlib as _hl
+import hmac as _hmac
+import secrets as _secrets
+_LOGIN_FAILS: dict = {}
+
+
+def _is_local_request() -> bool:
+    return request.remote_addr in ("127.0.0.1", "::1") and not request.headers.get("X-Forwarded-For")
+
+
+def _pw_hash(pw: str, salt: str | None = None) -> str:
+    salt = salt or _secrets.token_hex(16)
+    return "pbkdf2$200000$" + salt + "$" + _hl.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), 200000).hex()
+
+
+def _pw_ok(pw: str) -> bool:
+    stored = DB.get("remote", {}).get("pw") or ""
+    try:
+        _, it, salt, h = stored.split("$")
+    except ValueError:
+        return False
+    return _hmac.compare_digest(_hl.pbkdf2_hmac("sha256", pw.encode(), salt.encode(), int(it)).hex(), h)
+
+
+def _session_ok() -> bool:
+    tok = request.cookies.get("ce_s") or ""
+    if not tok:
+        return False
+    sess = DB.get("remote", {}).get("sessions", {}).get(_hl.sha256(tok.encode()).hexdigest())
+    if not sess:
+        return False
+    if time.time() - sess.get("last", 0) > 300:
+        sess["last"] = time.time()
+    return True
+
+
+LOGIN_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clip Engine</title><body style="font:17px/1.5 system-ui;max-width:420px;margin:12vh auto;padding:0 18px;color:#111">
+<div style="font:800 34px system-ui;letter-spacing:.5px"><span style="background:#f2c200;padding:0 6px">CLIP</span> ENGINE</div>
+{body}</body>"""
+
+
+@APP.before_request
+def _require_sign_in():
+    if _is_local_request() or request.path in ("/login", "/api/build") or request.path.startswith("/oauth/"):
+        return None
+    if _session_ok():
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify(error="Sign in to Clip Engine on this device first (reload the page)."), 401
+    from flask import redirect
+    return redirect("/login")
+
+
+@APP.route("/login", methods=["GET", "POST"])
+def remote_login():
+    from flask import make_response, redirect
+    if not DB.get("remote", {}).get("pw"):
+        return LOGIN_PAGE.format(body="<h2>Set a password first</h2><p>On the computer Clip Engine runs on, open "
+                                 "<b>Settings → Your devices</b> and set a password. Then reload this page.</p>")
+    msg = ""
+    if request.method == "POST":
+        ip = request.remote_addr or "?"
+        fails = [t for t in _LOGIN_FAILS.get(ip, []) if time.time() - t < 300]
+        if len(fails) >= 8:
+            msg = "Too many wrong passwords. Wait 5 minutes and try again."
+        elif _pw_ok(request.form.get("password", "")):
+            tok = _secrets.token_urlsafe(32)
+            name = (request.form.get("device") or request.headers.get("User-Agent", "")[:80]).strip()[:80]
+            with LOCK:
+                DB.setdefault("remote", {}).setdefault("sessions", {})[_hl.sha256(tok.encode()).hexdigest()] = {
+                    "created": time.time(), "last": time.time(), "device": name, "ip": ip}
+            save_db()
+            _LOGIN_FAILS.pop(ip, None)
+            resp = make_response(redirect("/"))
+            resp.set_cookie("ce_s", tok, max_age=365 * 86400, httponly=True, samesite="Lax")
+            return resp
+        else:
+            fails.append(time.time()); _LOGIN_FAILS[ip] = fails
+            time.sleep(1)
+            msg = "That password isn't right."
+    return LOGIN_PAGE.format(body=f"""<p>Sign in to use Clip Engine on this device. You only do this once.</p>
+<form method="post"><input type="password" name="password" placeholder="Clip Engine password" autofocus
+ style="width:100%;font-size:18px;padding:12px;border:2px solid #111;border-radius:8px;box-sizing:border-box">
+<button style="margin-top:12px;width:100%;font:800 18px system-ui;padding:12px;background:#f2c200;border:2px solid #111;border-radius:8px">SIGN IN</button>
+</form><p style="color:#b00">{html.escape(msg)}</p>""")
+
+
+def _local_addresses() -> list:
+    """This computer's addresses other devices can use (Tailscale ones first)."""
+    import socket
+    ips = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    try:
+        sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); sk.connect(("8.8.8.8", 80)); ips.add(sk.getsockname()[0]); sk.close()
+    except OSError:
+        pass
+    out = []
+    for ip in sorted(ips):
+        if ip.startswith("127."):
+            continue
+        a, b = (int(x) for x in ip.split(".")[:2])
+        kind = "tailscale" if a == 100 and 64 <= b <= 127 else "home network"
+        out.append({"url": f"http://{ip}:{RUN_PORT}", "kind": kind})
+    out.sort(key=lambda x: x["kind"] != "tailscale")
+    try:
+        import socket as _s
+        out.append({"url": f"http://{_s.gethostname().lower()}:{RUN_PORT}", "kind": "name (works with Tailscale)"})
+    except OSError:
+        pass
+    return out
+
+
+def _startup_cmd():
+    exe = sys.executable
+    return f'"{exe}" --background' if getattr(sys, "frozen", False) else None
+
+
+def _startup_get() -> bool:
+    if os.name != "nt" or not _startup_cmd():
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+            return bool(winreg.QueryValueEx(k, "ClipEngine")[0])
+    except OSError:
+        return False
+
+
+def _startup_set(on: bool) -> None:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_SET_VALUE) as k:
+        if on:
+            winreg.SetValueEx(k, "ClipEngine", 0, winreg.REG_SZ, _startup_cmd())
+        else:
+            try:
+                winreg.DeleteValue(k, "ClipEngine")
+            except OSError:
+                pass
+
+
+@APP.get("/api/devices")
+def devices_get():
+    sess = DB.get("remote", {}).get("sessions", {})
+    me = _hl.sha256((request.cookies.get("ce_s") or "").encode()).hexdigest()
+    return jsonify(has_password=bool(DB.get("remote", {}).get("pw")), local=_is_local_request(),
+                   addresses=_local_addresses(), startup=_startup_get(), startup_possible=bool(_startup_cmd()) and os.name == "nt",
+                   devices=[{"id": k[:12], "device": v.get("device"), "last": v.get("last"), "ip": v.get("ip"), "me": k == me}
+                            for k, v in sorted(sess.items(), key=lambda kv: -kv[1].get("last", 0))])
+
+
+@APP.post("/api/devices")
+def devices_set():
+    b = request.get_json(force=True) or {}
+    if "password" in b:
+        pw = str(b.get("password") or "")
+        if len(pw) < 6:
+            return jsonify(error="Use at least 6 characters."), 400
+        with LOCK:
+            r = DB.setdefault("remote", {})
+            r["pw"] = _pw_hash(pw)
+            if b.get("sign_out_others"):
+                me = _hl.sha256((request.cookies.get("ce_s") or "").encode()).hexdigest()
+                r["sessions"] = {k: v for k, v in r.get("sessions", {}).items() if k == me}
+        save_db()
+    if b.get("sign_out"):
+        with LOCK:
+            sess = DB.setdefault("remote", {}).setdefault("sessions", {})
+            for k in [k for k in sess if k.startswith(str(b["sign_out"]))]:
+                sess.pop(k, None)
+        save_db()
+    if "startup" in b:
+        if not _startup_cmd() or os.name != "nt":
+            return jsonify(error="Only the Windows app can start with Windows."), 400
+        try:
+            _startup_set(bool(b["startup"]))
+        except OSError as e:
+            return jsonify(error=f"Couldn't change it: {e}"), 400
+    return devices_get()
+
+
 @APP.get("/clips/<path:name>")
 def clip_file(name):
     return send_from_directory(P.CLIP_DIR, name)
@@ -1150,8 +1338,7 @@ def update_status():
 def update_install():
     """Only update an idle installed app. No client-supplied download URL."""
     origin = request.headers.get("Origin", "")
-    expected = f"http://127.0.0.1:{RUN_PORT}"
-    if origin != expected:
+    if origin not in (f"http://127.0.0.1:{RUN_PORT}", f"http://{request.host}"):
         return jsonify(error="Update requests must come from the local ClipEngine window"), 403
     if _update_busy():
         return jsonify(error="Finish or stop all clip jobs before updating. Your clips will be preserved."), 409
@@ -3423,6 +3610,8 @@ def _run_tray(url: str, stop) -> bool:
 
 
 if __name__ == "__main__":
+    if "--background" in sys.argv:  # started with Windows: no browser window, just the tray icon
+        os.environ["CLIP_ENGINE_NO_BROWSER"] = "1"
     if "--selftest" in sys.argv:
         code = selftest()
         try:
@@ -3465,7 +3654,10 @@ if __name__ == "__main__":
     url = f"http://127.0.0.1:{port}"
     from werkzeug.serving import make_server
     globals()["RUN_PORT"] = port
-    srv = make_server("127.0.0.1", port, APP, threaded=True)
+    try:  # the whole network, so your phone and other laptops can sign in and use it too
+        srv = make_server("0.0.0.0", port, APP, threaded=True)
+    except OSError:
+        srv = make_server("127.0.0.1", port, APP, threaded=True)
     print(f"Clip Engine is running at {url}", flush=True)
     if not os.environ.get("CLIP_ENGINE_NO_BROWSER"):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
