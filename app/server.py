@@ -60,7 +60,7 @@ UPDATE_SERVICE = app_updater.UpdateService(BUILD)
 
 DEFAULT_SETTINGS = {
     "auto_update": True,
-    "clips_per_video": 4, "min_len": 20, "max_len": 45, "layout": "auto", "captions": True,
+    "videos": 5, "clips_per_video": 4, "min_len": 20, "max_len": 45, "layout": "auto", "captions": True,
     "hook_overlay": True, "whisper_model": "base", "max_height": 1080, "cookies_browser": "none",
     "cookies_file": "", "use_ollama": False, "youtube_privacy": "public", "ollama_model": "", "caption_style": {"upper": True, "size": 96},
     "clean_language": True, "mute_swears": True, "avoid_swearing": True, "clips_folder": "", "trickster_port": 53200, "trickster_token": "", "finder_platforms": [], "finder_min_rate": 0, "finder_min_budget": 300, "finder_hide_apply": False, "finder_pool": True,
@@ -435,6 +435,13 @@ AUTO_NEXT: dict = {}  # campaign id -> when to look again
 AUTO_LOCK = threading.Lock()
 
 
+def video_count(v) -> int:
+    try:
+        return max(1, min(100, int(v)))
+    except (TypeError, ValueError):
+        return DEFAULT_SETTINGS["videos"]
+
+
 def remember_source(cid: str, url: str):
     camp = next((c for c in campaigns() if c["id"] == cid), None)
     page = P.channel_page(url)
@@ -456,7 +463,7 @@ def fresh_videos(cid: str, pages: list, count: int) -> list[dict]:
     for page in pages:
         got: list = []
         try:
-            for limit in (30, 150):
+            for limit in (max(30, count), 200):
                 items = [i for i in P.list_source(page, limit, DB["settings"]) if i.get("url")]
                 got = [i for i in items if P.video_key(i["url"]) not in used and P.channel_page(i["url"]) is None]
                 if len(got) >= count or len(items) < limit:
@@ -501,7 +508,6 @@ def auto_clip(cid: str, count: int, settings: dict | None = None) -> int:
         if shutil.disk_usage(P.DATA).free < AUTO_MIN_FREE:
             raise RuntimeError("Less than 5 GB is free on this PC. Free up some space first.")
         s = dict(settings or {})
-        s["clips_per_video"] = max(1, min(3, int(s.get("clips_per_video") or DB["settings"]["clips_per_video"])))
         with LOCK:
             pasted = [x["url"] for x in DB["jobs"] if x.get("campaign") == cid]
         links = [*camp.get("sources", []), *pasted]
@@ -525,7 +531,7 @@ def auto_clip(cid: str, count: int, settings: dict | None = None) -> int:
 def auto_start(cid):
     body = request.get_json(force=True) or {}
     try:
-        n = auto_clip(cid, max(1, min(10, int(body.get("count") or 3))), body.get("settings"))
+        n = auto_clip(cid, video_count(body.get("count") or DB["settings"].get("videos")), body.get("settings"))
     except Exception as e:  # noqa: BLE001
         return jsonify(error=str(e)[:400]), 400
     if not n:
@@ -660,7 +666,7 @@ def process(j: dict):
     if page:
         progress("Finding the best videos on that channel", 0.05)
         remember_source(camp["id"], src_url)
-        vids = fresh_videos(camp["id"], [page], 5)
+        vids = fresh_videos(camp["id"], [page], video_count(settings.get("videos")))
         if not vids:
             raise RuntimeError("Every video found on that channel has already been used for this campaign.")
         queue_videos(camp["id"], vids, j.get("settings", {}))

@@ -205,9 +205,8 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       <div class="panel">
         <h2>1 · What to clip</h2>
         <div class="bulk-now" style="margin:0 0 14px">
-          <div class="row"><button class="go" id="auto-go" type="button">Make clips for me</button>
-            <label class="lbl" for="auto-n" style="margin:0">Videos</label><select id="auto-n"><option>1</option><option selected>3</option><option>5</option><option>10</option></select></div>
-          <p class="hint" style="margin:8px 0 0">Finds this campaign's best videos you haven't used yet and clips them. No links needed.</p>
+          <div class="row"><button class="go" id="auto-go" type="button">Make clips for me</button></div>
+          <p class="hint" style="margin:8px 0 0">No links needed. Finds this campaign's best unused videos and clips them, using the amounts you set below.</p>
           <label style="display:block;margin-top:8px"><input type="checkbox" id="auto-keep"> Keep going by itself until 10 clips are ready to post</label>
           <p class="notice" id="auto-note" hidden></p>
         </div>
@@ -222,7 +221,8 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
         <div class="row" hidden><span class="hint">For campaigns that send footage to download (Frame.io, Google Drive, Dropbox): download it first, then choose the files.</span></div>
         <textarea id="urls" rows="6" class="mono" placeholder="https://www.youtube.com/watch?v=...&#10;https://kick.com/tjr/videos/...&#10;C:\Users\you\Videos\stream.mp4"></textarea>
         <div class="fields">
-          <div class="field"><label class="lbl" for="q-n">Clips per video</label><input type="number" id="q-n" min="1" max="20"></div>
+          <div class="field"><label class="lbl" for="q-videos">How many videos</label><input type="number" id="q-videos" min="1" max="100" title="How many videos to take from a channel page, or when you press Make clips for me"></div>
+          <div class="field"><label class="lbl" for="q-n">Clips per video</label><input type="number" id="q-n" min="1" max="100"></div>
           <div class="field"><label class="lbl" for="q-min">Min seconds</label><input type="number" id="q-min" min="5" max="170"></div>
           <div class="field"><label class="lbl" for="q-max">Max seconds</label><input type="number" id="q-max" min="10" max="180"></div>
           <div class="field"><label class="lbl" for="q-layout">Framing</label>
@@ -723,7 +723,7 @@ $('#campaign').onchange = e => { setCampaign(e.target.value); api('/api/settings
 
 const isBundle = u => /(drive|docs)\.google\.com\//i.test(u) || /^https?:\/\/\S+?\.(zip|mp4|mov|mkv|webm|m4v|png|jpe?g|webp)(\?\S*)?$/i.test(u);
 async function getFootage(urls){
-  const settings = { clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
   try { await api('/api/jobs', { urls, campaign: campaign.id, settings }); toast('Getting ' + urls.length + ' link' + (urls.length > 1 ? 's' : '') + '. Videos get clipped; banners and roll videos are saved to this campaign.'); poll(); }
   catch (e) { toast(e.message); }
 }
@@ -794,20 +794,20 @@ $('#pick-add').onclick = () => {
 $('#auto-go').onclick = async () => {
   if (!campaign){ toast("Clip Engine hasn't loaded your campaigns yet."); return; }
   const b = $('#auto-go'), cid = campaign.id;
-  const settings = { clips_per_video: +$('#q-n').value || 3, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
   if (settings.max_len <= settings.min_len){ toast('Max seconds must be more than min seconds'); return; }
   b.disabled = true; b.textContent = 'Finding videos…';
   const note = $('#auto-note'); note.hidden = true; autoErr = null;
   try {
     await api('/api/settings', { settings, campaign: cid });
-    const r = await api('/api/auto/' + encodeURIComponent(cid), { count: +$('#auto-n').value, settings });
+    const r = await api('/api/auto/' + encodeURIComponent(cid), { count: settings.videos, settings });
     toast(r.queued + ' video' + (r.queued > 1 ? 's' : '') + ' found. Finished clips appear in the Clips tab.'); poll();
   } catch (e) { autoErr = { cid, msg: e.message }; renderAuto(); }
   b.disabled = false; b.textContent = 'Make clips for me';
 };
 $('#auto-keep').onchange = e => {
   const on = e.target.checked, cid = campaign && campaign.id; if (!cid) return; keepBusy = true;
-  const settings = { clips_per_video: +$('#q-n').value || 3, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
   api('/api/settings', { settings, campaign: cid }).then(() => api('/api/auto/' + encodeURIComponent(cid) + '/keep', { on }))
     .then(() => { (S.auto_keep = S.auto_keep || {})[cid] = on; toast(on ? 'On. It makes clips while Clip Engine is open. Nothing is posted without you.' : 'Off'); poll(); }).catch(er => toast(er.message)).finally(() => { keepBusy = false; renderAuto(); });
 };
@@ -853,7 +853,7 @@ $('#start').onclick = async () => {
   const ticked = [...document.querySelectorAll('#pick-list input:checked')].map(c => c.value);
   const urls = [...new Set([...$('#urls').value.split(/\n/).map(s => s.trim()).filter(Boolean), ...ticked])];
   if (!urls.length){ toast('Tick some videos in the list, or paste links, first.'); return; }
-  const settings = { clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  const settings = { videos: +$('#q-videos').value || 5, clips_per_video: +$('#q-n').value || 4, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
   if (settings.max_len <= settings.min_len){ toast('Max seconds must be more than min seconds'); return; }
   try {
     await api('/api/settings', { settings, campaign: campaign.id });
@@ -865,7 +865,7 @@ $('#start').onclick = async () => {
 /* settings */
 function bindSettings(){
   const s = S.settings;
-  $('#q-n').value = s.clips_per_video; $('#q-min').value = s.min_len; $('#q-max').value = s.max_len; $('#q-layout').value = s.layout;
+  $('#q-videos').value = s.videos || 5; $('#q-n').value = s.clips_per_video; $('#q-min').value = s.min_len; $('#q-max').value = s.max_len; $('#q-layout').value = s.layout;
   $('#s-model').value = s.whisper_model; $('#s-height').value = String(s.max_height); $('#s-captions').value = s.captions ? '1' : '0';
   $('#s-upper').value = (s.caption_style || {}).upper === false ? '0' : '1'; $('#s-hook').value = s.hook_overlay ? '1' : '0';
   $('#s-cookies').value = s.cookies_browser || 'none'; $('#s-cookiefile').value = s.cookies_file || '';

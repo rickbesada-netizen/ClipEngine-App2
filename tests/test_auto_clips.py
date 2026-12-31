@@ -62,9 +62,10 @@ class Auto(unittest.TestCase):
         self.assertEqual(S.auto_clip(CID, 5), 2)
         self.assertEqual(S.auto_clip(CID, 5), 0)
 
-    def test_clips_per_video_is_capped(self):
-        S.auto_clip(CID, 1, {"clips_per_video": 100})
-        self.assertEqual(S.DB["jobs"][0]["settings"]["clips_per_video"], 3)
+    def test_your_amounts_are_used_as_set(self):
+        r = S.APP.test_client().post(f"/api/auto/{CID}", json={"count": 25, "settings": {"videos": 25, "clips_per_video": 100}})
+        self.assertEqual(r.get_json()["queued"], 25)
+        self.assertEqual(S.DB["jobs"][0]["settings"]["clips_per_video"], 100)
 
     def test_uses_a_channel_pasted_before(self):
         self.camps[0]["sources"] = []
@@ -86,10 +87,10 @@ class Auto(unittest.TestCase):
 
     def test_pasting_a_channel_page_queues_its_videos(self):
         self.camps[0]["sources"] = []
-        j = {"id": "p", "url": "https://www.twitch.tv/irubyana", "campaign": CID, "status": "running", "settings": {}}
+        j = {"id": "p", "url": "https://www.twitch.tv/irubyana", "campaign": CID, "status": "running", "settings": {"videos": 12}}
         S.DB["jobs"] = [j]
         S.process(j)
-        self.assertEqual(len(S.DB["jobs"]), 6)
+        self.assertEqual(len(S.DB["jobs"]), 13)
         self.assertEqual(self.camps[0]["sources"], [PAGE])
 
     def test_keep_going(self):
