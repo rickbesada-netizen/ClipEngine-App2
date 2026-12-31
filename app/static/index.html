@@ -204,6 +204,13 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
     <div class="grid">
       <div class="panel">
         <h2>1 · What to clip</h2>
+        <div class="bulk-now" style="margin:0 0 14px">
+          <div class="row"><button class="go" id="auto-go" type="button">Make clips for me</button>
+            <label class="lbl" for="auto-n" style="margin:0">Videos</label><select id="auto-n"><option>1</option><option selected>3</option><option>5</option><option>10</option></select></div>
+          <p class="hint" style="margin:8px 0 0">Finds this campaign's best videos you haven't used yet and clips them. No links needed.</p>
+          <label style="display:block;margin-top:8px"><input type="checkbox" id="auto-keep"> Keep going by itself until 10 clips are ready to post</label>
+          <p class="notice" id="auto-note" hidden></p>
+        </div>
         <div class="src" id="sources"></div>
         <div id="picker" hidden>
           <div class="row" style="justify-content:space-between"><span class="lbl" id="picker-title">Recent videos</span><span class="row"><button class="btn" id="pick-all" type="button">Select all</button><button class="btn" id="pick-add" type="button">Add selected</button></span></div>
@@ -683,7 +690,7 @@ function setCampaign(id){
   const changed = !campaign || campaign.id !== id;
   campaign = S.campaigns.find(c => c.id === id) || S.campaigns[0];
   if (changed && typeof loadYT === 'function') loadYT().then(() => { if (S) renderClips(true); });
-  $('#campaign').value = campaign.id; $('#pay').textContent = campaign.pay || '';
+  $('#campaign').value = campaign.id; renderAuto(); $('#pay').textContent = campaign.pay || '';
   const box = $('#sources'); box.innerHTML = '';
   if (campaign.sources.length){
     box.append(el('span', 'lbl', 'Campaign sources'));
@@ -783,6 +790,35 @@ $('#pick-add').onclick = () => {
   toast(add.length + ' added');
 };
 
+/* make clips for me */
+$('#auto-go').onclick = async () => {
+  if (!campaign){ toast("Clip Engine hasn't loaded your campaigns yet."); return; }
+  const b = $('#auto-go'), cid = campaign.id;
+  const settings = { clips_per_video: +$('#q-n').value || 3, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  if (settings.max_len <= settings.min_len){ toast('Max seconds must be more than min seconds'); return; }
+  b.disabled = true; b.textContent = 'Finding videos…';
+  const note = $('#auto-note'); note.hidden = true; autoErr = null;
+  try {
+    await api('/api/settings', { settings, campaign: cid });
+    const r = await api('/api/auto/' + encodeURIComponent(cid), { count: +$('#auto-n').value, settings });
+    toast(r.queued + ' video' + (r.queued > 1 ? 's' : '') + ' found. Finished clips appear in the Clips tab.'); poll();
+  } catch (e) { autoErr = { cid, msg: e.message }; renderAuto(); }
+  b.disabled = false; b.textContent = 'Make clips for me';
+};
+$('#auto-keep').onchange = e => {
+  const on = e.target.checked, cid = campaign && campaign.id; if (!cid) return;
+  const settings = { clips_per_video: +$('#q-n').value || 3, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
+  api('/api/settings', { settings, campaign: cid }).then(() => api('/api/auto/' + encodeURIComponent(cid) + '/keep', { on }))
+    .then(() => { toast(on ? 'On. It makes clips while Clip Engine is open. Nothing is posted without you.' : 'Off'); poll(); }).catch(er => { e.target.checked = !on; toast(er.message); });
+};
+let autoErr = null;
+function renderAuto(){
+  if (!campaign || !S) return;
+  if (document.activeElement !== $('#auto-keep')) $('#auto-keep').checked = !!(S.auto_keep || {})[campaign.id];
+  const msg = (autoErr && autoErr.cid === campaign.id && autoErr.msg) || ((S.auto_keep || {})[campaign.id] && (S.auto_note || {})[campaign.id]) || '';
+  $('#auto-note').textContent = msg; $('#auto-note').hidden = !msg;
+}
+
 /* start */
 function addLines(lines){ const cur = $('#urls').value.trim(); $('#urls').value = (cur ? cur + '\n' : '') + lines.join('\n'); }
 async function uploadFiles(files){
@@ -855,11 +891,12 @@ $('#open-folder').onclick = () => api('/api/open', { campaign: campaign.id }).ca
 
 /* jobs */
 function renderJobs(){
+  renderAuto();
   const jobs = S.jobs.slice().reverse();
   const sig = JSON.stringify(jobs.map(j => [j.id, j.status, j.progress, j.message, j.title]));
   if (sig === jobSig) return; jobSig = sig;
   const box = $('#jobs'); box.innerHTML = '';
-  if (!jobs.length){ box.append(el('p', 'empty', 'Pick videos from the sources on the left, or paste links, then press Find clips. Each video shows its progress here.')); return; }
+  if (!jobs.length){ box.append(el('p', 'empty', 'Pick videos from the sources on the left, or paste links, then press Find clips. Or press Make clips for me. Each video shows its progress here.')); return; }
   jobs.forEach(j => {
     const d = el('div', 'job ' + j.status);
     const cn = (S.campaigns.find(c => c.id === j.campaign) || {}).name;

@@ -1,0 +1,18 @@
+name: Live check of Make clips for me
+on:
+  push:
+    branches: [auto-clips]
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Real Twitch page to finished clip
+        run: python tests/live_auto.py

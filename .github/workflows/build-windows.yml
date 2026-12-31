@@ -50,6 +50,7 @@ jobs:
         run: |
           python -m py_compile app/app_updater.py app/server.py
           python -m unittest discover -s tests -p "test_app_updater.py" -v
+          python -m unittest discover -s tests -p "test_auto_clips.py" -v
 
       - name: Build ClipEngine.exe
         run: >
