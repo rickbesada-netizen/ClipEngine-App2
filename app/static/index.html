@@ -806,15 +806,15 @@ $('#auto-go').onclick = async () => {
   b.disabled = false; b.textContent = 'Make clips for me';
 };
 $('#auto-keep').onchange = e => {
-  const on = e.target.checked, cid = campaign && campaign.id; if (!cid) return;
+  const on = e.target.checked, cid = campaign && campaign.id; if (!cid) return; keepBusy = true;
   const settings = { clips_per_video: +$('#q-n').value || 3, min_len: +$('#q-min').value || 20, max_len: +$('#q-max').value || 45, layout: $('#q-layout').value };
   api('/api/settings', { settings, campaign: cid }).then(() => api('/api/auto/' + encodeURIComponent(cid) + '/keep', { on }))
-    .then(() => { toast(on ? 'On. It makes clips while Clip Engine is open. Nothing is posted without you.' : 'Off'); poll(); }).catch(er => { e.target.checked = !on; toast(er.message); });
+    .then(() => { (S.auto_keep = S.auto_keep || {})[cid] = on; toast(on ? 'On. It makes clips while Clip Engine is open. Nothing is posted without you.' : 'Off'); poll(); }).catch(er => toast(er.message)).finally(() => { keepBusy = false; renderAuto(); });
 };
-let autoErr = null;
+let autoErr = null, keepBusy = false;
 function renderAuto(){
   if (!campaign || !S) return;
-  if (document.activeElement !== $('#auto-keep')) $('#auto-keep').checked = !!(S.auto_keep || {})[campaign.id];
+  if (!keepBusy) $('#auto-keep').checked = !!(S.auto_keep || {})[campaign.id];
   const msg = (autoErr && autoErr.cid === campaign.id && autoErr.msg) || ((S.auto_keep || {})[campaign.id] && (S.auto_note || {})[campaign.id]) || '';
   $('#auto-note').textContent = msg; $('#auto-note').hidden = !msg;
 }

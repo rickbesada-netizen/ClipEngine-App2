@@ -44,7 +44,8 @@ class Auto(unittest.TestCase):
             S.DB[k] = v
         S.QUEUE.clear(); S.AUTO_NOTE.clear(); S.AUTO_NEXT.clear()
         for p in (mock.patch.object(S, "campaigns", lambda: self.camps), mock.patch.object(P, "list_source", listing),
-                  mock.patch.object(S, "update_campaign", lambda cid, **f: self.camps[0].update(f)), mock.patch.object(S, "AUTO_MIN_FREE", 0)):
+                  mock.patch.object(S, "update_campaign", lambda cid, **f: self.camps[0].update(f)), mock.patch.object(S, "AUTO_MIN_FREE", 0),
+                  mock.patch.object(S, "save_db", lambda: None)):  # never touch real saved data
             p.start(); self.addCleanup(p.stop)
 
     def urls(self):

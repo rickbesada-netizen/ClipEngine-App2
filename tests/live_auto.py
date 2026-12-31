@@ -10,6 +10,7 @@ camp = {**base, "id": "live", "name": "Live", "sources": ["https://www.twitch.tv
 S.campaigns = lambda: [camp]
 S.update_campaign = lambda cid, **f: camp.update(f)
 S.AUTO_MIN_FREE = 0
+S.DB.update(jobs=[], clips=[], auto_used={})
 print("::notice::queued", S.auto_clip("live", 2, {"clips_per_video": 100, "min_len": 10, "max_len": 12, "layout": "auto"}))
 for j in list(S.DB["jobs"]):
     j["status"] = "running"
