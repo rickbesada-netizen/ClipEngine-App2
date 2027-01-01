@@ -42,6 +42,30 @@ def _num(s) -> float | None:
     return float(m.group(0)) if m else None
 
 
+_TEXT_KEY = re.compile(r"brief|requirement|rule|guideline|instruction|summary|detail|content|about|info|do|dont|example|caption|what", re.I)
+
+
+def _long_texts(obj, depth: int = 0, path: str = "") -> list[str]:
+    """Every long piece of writing inside a campaign (its brief, rules, examples), wherever the site keeps it."""
+    out = []
+    if depth > 4:
+        return out
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("description", "title", "thumbnail", "brand"):
+                continue
+            out += _long_texts(v, depth + 1, k)
+    elif isinstance(obj, list):
+        for v in obj[:60]:
+            out += _long_texts(v, depth + 1, path)
+    elif isinstance(obj, str):
+        t = obj.strip()
+        keyed = bool(_TEXT_KEY.search(path or ""))
+        if len(t) >= (15 if keyed else 200) and not re.match(r"^(https?://|data:|\$|[A-Za-z0-9+/=_-]{60,}$)", t) and " " in t:
+            out.append(t)
+    return out
+
+
 def _item(c: dict, met: dict | None = None) -> dict | None:
     cid = c.get("id")
     if not cid or "availableBudgetRaw" not in c and "title" not in c:
@@ -67,6 +91,7 @@ def _item(c: dict, met: dict | None = None) -> dict | None:
         "verified": bool(c.get("isVerified")),
         "creators": c.get("creatorCountRaw") or met.get("creatorCount"),
         "description": (c.get("description") or "").strip(),
+        "brief": "\n\n".join(dict.fromkeys(x for x in _long_texts(c) if x not in (c.get("description") or "")))[:30000],
         "thumbnail": c.get("thumbnail") or "",
         "created_ms": c.get("createdAtMs"),
         "opens_at": c.get("opensAt"),
@@ -90,7 +115,8 @@ def parse(html: str) -> list[dict]:
             it = _item(obj.get("campaign") or {}, obj.get("metrics"))
         else:
             it = _item(obj)
-        if it and (it["id"] not in seen or len(it.get("description", "")) > len(seen[it["id"]].get("description", ""))):
+        if it and (it["id"] not in seen or len(it.get("description", "")) + len(it.get("brief", ""))
+                   > len(seen[it["id"]].get("description", "")) + len(seen[it["id"]].get("brief", ""))):
             seen[it["id"]] = it
     return list(seen.values())
 
@@ -322,7 +348,33 @@ def brief_text(item: dict) -> str:
         f"Category: {item['category']}" if item.get("category") else "",
         "",
         item.get("description", ""),
+        "",
+        item.get("brief", ""),
     ] if x is not None)
+
+
+def campaign_page(item: dict, timeout: int = 30) -> dict:
+    """Opens the campaign's own page for its full brief (the list only has the start of it)."""
+    try:
+        html = _get(item.get("url") or CAMPAIGN_URL.format(id=item["id"]), timeout)
+    except Exception:  # noqa: BLE001
+        return {}
+    best = next((x for x in parse(html) if x.get("id") == item.get("id")), None)
+    text = ""
+    if best:
+        text = "\n\n".join(x for x in (best.get("description"), best.get("brief")) if x)
+    if len(text) < 400:  # fall back to the words on the page
+        plain = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html, flags=re.S | re.I)
+        plain = re.sub(r"<br\s*/?>|</(p|div|li|h\d)>", "\n", plain, flags=re.I)
+        plain = re.sub(r"<[^>]+>", " ", plain)
+        import html as _h
+        plain = re.sub(r"[ \t]+", " ", _h.unescape(plain))
+        plain = re.sub(r"\n\s*\n+", "\n", plain).strip()
+        if len(plain) > len(text):
+            text = plain[:30000]
+    flight = _flight(html)
+    refs = list(dict.fromkeys(re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?v=|@|playlist\?list=)|youtu\.be/|drive\.google\.com/)[^\s\"'\\<>)]+", flight + html)))
+    return {"text": text, "refs": refs[:10]}
 
 
 def rules_links(item: dict) -> list[str]:

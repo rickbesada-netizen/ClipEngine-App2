@@ -99,10 +99,11 @@ for j in DB["jobs"]:
             j["status"], j["message"], j["progress"] = "queued", "Carrying on after Clip Engine restarted", 0
             RESUME_AT_START.append(j["id"])
     elif (j["status"] == "error" and (j.get("interrupted") or "stopped suddenly without giving a reason (code 0x1)" in (j.get("message") or ""))
-          and not j.get("auto_resumed")
+          and int(j.get("auto_resumed") or 0) < 3
           and time.time() - (j.get("finished") or 0) < 6 * 3600):
         # killed mid-clip because the app was closed or updated: try again once, automatically
-        j["status"], j["message"], j["progress"], j["auto_resumed"] = "queued", "Carrying on after Clip Engine restarted", 0, True
+        j["status"], j["message"], j["progress"] = "queued", "Carrying on after Clip Engine restarted", 0
+        j["auto_resumed"] = int(j.get("auto_resumed") or 0) + 1
         RESUME_AT_START.append(j["id"])
 
 
@@ -3178,9 +3179,22 @@ def apply_brief_settings(cid: str, c: dict, force: bool = False) -> str:
 
 
 def brief_migrate():
-    """Campaigns saved before Clip Engine read briefs for settings: read theirs once now."""
+    """Campaigns saved before Clip Engine read briefs for settings: read theirs once now. Ones added from
+    New campaigns first fetch their full brief (older versions only kept the short blurb)."""
     lst, changed = campaigns(), False
     for i, c in enumerate(lst):
+        m = re.search(r"contentrewards\.com/c/campaigns/([\w-]+)", c.get("join_url") or "")
+        if m and int(c.get("brief_v") or 0) < 2:
+            try:
+                page = FIND.campaign_page({"id": m.group(1), "url": c["join_url"]})
+            except Exception:  # noqa: BLE001
+                page = {}
+            if page.get("text"):
+                c["brief"] = (c.get("brief") or "") + "\n\nFULL BRIEF:\n" + page["text"]
+                c.pop("brief_auto", None)
+                c["brief_v"] = 2
+                lst[i] = c
+                changed = True
         if c.get("brief") and not c.get("brief_auto"):
             try:
                 lst[i] = CI.with_brief_rules(c); lst[i].pop("auto_summary", None)
@@ -3386,6 +3400,11 @@ def finder_import():
     if not it:
         return jsonify(error="That campaign isn't in the list any more. Press Check now."), 404
     text = FIND.brief_text(it)
+    page = FIND.campaign_page(it)  # the full brief: length, who to tag, links, rules
+    if page.get("text") and page["text"][:200] not in text:
+        text += "\n\nFULL BRIEF:\n" + page["text"]
+    if page.get("refs"):
+        text += "\n\nReference materials:\n" + "\n".join(page["refs"])
     read_rules = []
     for u in FIND.rules_links(it):
         try:
@@ -3426,6 +3445,7 @@ def finder_import():
         draft.setdefault("rules", []).insert(0, f"You must apply and be accepted on {site} before posting")
     draft["exists"] = draft["id"] in {c["id"] for c in campaigns()}
     draft["read_rules"] = read_rules
+    draft["brief_v"] = 2
     draft["description"] = it.get("description", "")
     return jsonify(campaign=CI.with_brief_rules(draft))
 
@@ -3915,10 +3935,12 @@ if __name__ == "__main__":
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=finder_loop, daemon=True).start()
-    try:
-        brief_migrate()
-    except Exception as e:  # noqa: BLE001
-        print("brief rules:", e, flush=True)
+    def _bm():
+        try:
+            brief_migrate()
+        except Exception as e:  # noqa: BLE001
+            print("brief rules:", e, flush=True)
+    threading.Thread(target=_bm, daemon=True).start()  # reads briefs online: don't hold up starting
     threading.Thread(target=auto_update_loop, daemon=True).start()
     app_updater.clean_leftovers()
     threading.Thread(target=fix_sworn_clips, daemon=True).start()
