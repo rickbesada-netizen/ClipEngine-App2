@@ -22,6 +22,7 @@ import threading
 import time
 import traceback
 import urllib.error
+import urllib.parse
 import uuid
 import webbrowser
 from pathlib import Path
@@ -1102,6 +1103,41 @@ def whop_zip():
     save_db()
     from flask import send_file
     return send_file(tmp, as_attachment=True, download_name=tmp.name)
+
+
+def _whop_campaign(cr: str):
+    """The Clip Engine campaign for a Whop campaign page (its id is in the link you added it from)."""
+    for c in campaigns():
+        if cr and cr in (c.get("join_url") or ""):
+            return c
+    return None
+
+
+@APP.get("/api/whop/next")
+def whop_next():
+    """For the browser helper on Whop: the next clip to submit as a draft, with its caption and account."""
+    camp = _whop_campaign(request.args.get("cr", "")) or campaign_by_id(request.args.get("campaign") or DB.get("campaign"))
+    skip = set(x for x in (request.args.get("skip") or "").split(",") if x)
+    allc = _whop_pool(camp["id"], include_done=True)
+    pos = {x["id"]: i for i, x in enumerate(allc, 1)}
+    pool = [c for c in _whop_pool(camp["id"]) if c["id"] not in skip
+            and clip_path(c).stat().st_size <= WHOP_MAX_BYTES]
+    if not pool:
+        return jsonify(done=True, campaign=camp["name"], left=0)
+    c = pool[0]
+    st = YT.overview([camp["id"]]).get(camp["id"]) or {}
+    account = (st.get("channel") if st.get("own") else "") or (DB.get("accounts", {}).get(camp["id"], {}).get("handle") or "")
+    name = _whop_files(camp, [c])[0][1]
+    return jsonify(id=c["id"], n=pos.get(c["id"]), caption=whop_caption(c, camp), name=name, account=account,
+                   file="/clips/" + "/".join(urllib.parse.quote(x) for x in re.split(r"[\\/]", c["file"])),
+                   left=len(pool), campaign=camp["name"], matched=bool(_whop_campaign(request.args.get("cr", ""))))
+
+
+@APP.get("/whop.user.js")
+def whop_userscript():
+    from flask import Response
+    js = (P.APP_DIR / "static" / "whop.user.js").read_text(encoding="utf-8").replace("__PORT__", str(RUN_PORT))
+    return Response(js, mimetype="text/javascript")
 
 
 def match_posts(camp_id: str) -> dict:
