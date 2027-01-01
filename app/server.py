@@ -1557,7 +1557,9 @@ def update_soon():
 
 @APP.get("/api/build")
 def build_number():
-    return jsonify(build=BUILD, version=APP_VERSION, phase=UPDATE_SERVICE.status().get("phase"))
+    r = jsonify(build=BUILD, version=APP_VERSION, phase=UPDATE_SERVICE.status().get("phase"), port=RUN_PORT)
+    r.headers["Access-Control-Allow-Origin"] = "*"  # only the build number: lets an old tab find the new address
+    return r
 
 
 @APP.get("/api/update/check")
@@ -3948,6 +3950,12 @@ if __name__ == "__main__":
         if not os.environ.get("CLIP_ENGINE_NO_BROWSER"):
             webbrowser.open(f"http://127.0.0.1:{port}")
         sys.exit(0)
+    # after an update the old copy can take a few seconds to let go of the address: wait for it, so the
+    # open page and the Whop helper find Clip Engine where they left it
+    for _ in range(40 if os.environ.get("CLIP_ENGINE_NO_BROWSER") else 6):
+        if _port_free(port):
+            break
+        time.sleep(1)
     while not _port_free(port) and port < PORT + 10:
         port += 1
     apply_clips_folder()

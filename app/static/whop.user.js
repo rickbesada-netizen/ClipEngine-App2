@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Clip Engine: fill Whop drafts
 // @namespace    clipengine
-// @version      1.0
+// @version      1.1
 // @description  Fills the Whop "Submit a draft" form from Clip Engine: account, clip file and caption. You press Submit, or let it submit them one by one.
 // @match        https://contentrewards.com/*
 // @match        https://www.contentrewards.com/*
@@ -13,8 +13,15 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  const CE = 'http://127.0.0.1:__PORT__';
+  let CE = 'http://127.0.0.1:__PORT__';
   const wait = ms => new Promise(r => setTimeout(r, ms));
+  const ping = base => new Promise(ok => GM_xmlhttpRequest({ method: 'GET', url: base + '/api/build', timeout: 1500,
+    onload: r => ok(r.status === 200), onerror: () => ok(false), ontimeout: () => ok(false) }));
+  async function findCE() {  // Clip Engine moves to 5051... if 5050 was busy when it started
+    if (await ping(CE)) return true;
+    for (let p = 5050; p < 5060; p++) { const b = 'http://127.0.0.1:' + p; if (b !== CE && await ping(b)) { CE = b; return true; } }
+    return false;
+  }
   const gm = (url, opt = {}) => new Promise((ok, bad) => GM_xmlhttpRequest({
     method: opt.method || 'GET', url: CE + url, responseType: opt.blob ? 'blob' : 'text', timeout: opt.timeout || 600000,
     headers: opt.body ? { 'Content-Type': 'application/json' } : {}, data: opt.body ? JSON.stringify(opt.body) : undefined,
@@ -63,6 +70,7 @@
   async function status() {
     if (!campaignId()) { box.hidden = true; return; }
     box.hidden = false;
+    if (!(await findCE())) { st('Clip Engine isn\'t running on this computer. Open it, then reload this page.'); return; }
     try { const n = await gm('/api/whop/next?cr=' + campaignId()); st(n.done ? 'No clips left to submit for ' + n.campaign + '.' : n.left + ' clip' + (n.left === 1 ? '' : 's') + ' ready for ' + n.campaign + (n.matched ? '' : ' (this Whop campaign isn\'t linked, so using Clip Engine\'s current campaign)') + '.'); }
     catch (e) { st(e.message + '. Open Clip Engine, then reload this page.'); }
   }
@@ -134,6 +142,10 @@
   };
 
   document.body.append(box);
+  setInterval(() => {  // Whop's draft form sits in the browser's top layer: move the box inside it so it stays visible
+    const host = document.querySelector('dialog[open]') || document.querySelector('[role=dialog][aria-modal=true]') || document.body;
+    if (box.parentElement !== host) host.append(box);
+  }, 700);
   status();
   let last = location.href; setInterval(() => { if (location.href !== last) { last = location.href; status(); } }, 1500);
 })();

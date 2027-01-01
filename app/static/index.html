@@ -757,6 +757,12 @@ async function ceHeartbeat(){
     if (j.build !== CE_BUILD || CE_DOWN > 0){ location.reload(); return; }
   } catch (e) {
     CE_DOWN++;
+    if (CE_DOWN >= 4 && !IS_REMOTE){  // came back on the next address (5051...)? go there
+      for (let pt = 5050; pt < 5060; pt++){
+        if (String(pt) === location.port) continue;
+        try { const r2 = await fetch('http://127.0.0.1:' + pt + '/api/build', { cache: 'no-store' }); if (r2.ok){ location.href = 'http://127.0.0.1:' + pt + location.pathname; return; } } catch (e2) {}
+      }
+    }
     if (CE_DOWN >= 2){ $('#app-update-message').textContent = 'Clip Engine is restarting (updating)...'; $('#app-update-progress').textContent = 'This page reloads by itself.'; $('#app-update-install').hidden = true; $('#app-update-dismiss').hidden = true; $('#app-update-banner').hidden = false; }
   }
 }
