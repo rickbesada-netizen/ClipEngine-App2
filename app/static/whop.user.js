@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         Clip Engine: fill Whop drafts
 // @namespace    clipengine
-// @version      1.4
+// @version      1.5
+// @updateURL    https://raw.githubusercontent.com/rickbesada-netizen/ClipEngine-App2/main/app/static/whop.user.js
+// @downloadURL  https://raw.githubusercontent.com/rickbesada-netizen/ClipEngine-App2/main/app/static/whop.user.js
 // @description  Fills the Whop "Submit a draft" form from Clip Engine: account, clip file and caption. You press Submit, or let it submit them one by one.
 // @match        https://contentrewards.com/*
 // @match        https://www.contentrewards.com/*
@@ -13,7 +15,7 @@
 // ==/UserScript==
 (function () {
   'use strict';
-  let CE = 'http://127.0.0.1:__PORT__';
+  let CE = /^\d+$/.test('__PORT__') ? 'http://127.0.0.1:__PORT__' : 'http://127.0.0.1:5050';  // installed from GitHub: finds the port itself
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const ping = base => new Promise(ok => GM_xmlhttpRequest({ method: 'GET', url: base + '/api/build', timeout: 1500,
     onload: r => ok(r.status === 200), onerror: () => ok(false), ontimeout: () => ok(false) }));
