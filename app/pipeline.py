@@ -72,6 +72,9 @@ def ffmpeg_problem(code: int, stderr: str) -> str:
     bad = [ln for ln in lines if re.search(r"error|invalid|failed|unable|could not|no such|denied", ln, re.I)]
     if bad:
         return "ffmpeg failed: " + " / ".join(bad[-3:])
+    if code & 0xFFFFFFFF == 1:  # what Windows reports when the tool is shut down from outside (app closed or updating)
+        return ("ffmpeg failed: INTERRUPTED: the video tool was stopped partway, usually because Clip Engine was closed, "
+                "restarted or updated while making this clip. It carries on by itself when Clip Engine starts again, or press Retry.")
     return (f"ffmpeg failed: the video tool stopped suddenly without giving a reason (code {code & 0xFFFFFFFF:#x}). "
             "Usually the PC was short of memory. Close some other apps, then press Retry.")
 

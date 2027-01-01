@@ -89,9 +89,19 @@ DB = load_db()
 DB.setdefault("settings", {})
 for k, v in DEFAULT_SETTINGS.items():
     DB["settings"].setdefault(k, v)
+RESUME_AT_START: list = []  # jobs Clip Engine was in the middle of when it closed: they carry on by themselves
 for j in DB["jobs"]:
-    if j["status"] in ("queued", "running"):
-        j["status"], j["message"] = "stopped", "Stopped when the app closed. Press Retry."
+    if j["status"] in ("queued", "running", "cancelling"):
+        if j["status"] == "cancelling":
+            j["status"], j["message"] = "stopped", "Stopped."
+        else:
+            j["status"], j["message"], j["progress"] = "queued", "Carrying on after Clip Engine restarted", 0
+            RESUME_AT_START.append(j["id"])
+    elif (j["status"] == "error" and j.get("interrupted") and not j.get("auto_resumed")
+          and time.time() - (j.get("finished") or 0) < 6 * 3600):
+        # killed mid-clip because the app was closed or updated: try again once, automatically
+        j["status"], j["message"], j["progress"], j["auto_resumed"] = "queued", "Carrying on after Clip Engine restarted", 0, True
+        RESUME_AT_START.append(j["id"])
 
 
 def save_db():
@@ -778,8 +788,19 @@ def process(j: dict):
             if clean:
                 cands = clean
         chosen = P.pick(cands, n)
+        if not chosen:
+            # nothing starts and ends cleanly in that window: allow a little shorter and longer rather than give up
+            lo, hi = max(5.0, min_len - 3), max(max_len + 10, min_len + 15)
+            progress(f"No clean moments between {min_len:g} and {max_len:g} s; trying {lo:g} to {hi:g} s", 0.74)
+            cands = P.score_candidates(segs, loud, heat, lo, hi, camp.get("keywords", []))
+            if settings.get("avoid_swearing", True):
+                cands = [c_ for c_ in cands if not c_.get("sworn")] or cands
+            chosen = P.pick(cands, n)
+            for c_ in chosen:
+                c_["reasons"] = list(c_.get("reasons") or []) + [f"longer or shorter than {min_len:g} to {max_len:g} s: nothing fitted exactly"]
     if not chosen:
-        raise RuntimeError(f"No complete moments between {min_len:g} and {max_len:g} seconds. Try a wider length range.")
+        raise RuntimeError(f"No complete moments between {min_len:g} and {max_len:g} seconds, even allowing a bit shorter or "
+                           "longer. Try a wider length range, such as 15 to 45 seconds.")
     words = [w for s in segs for w in s["words"]]
     made = 0
     used_hooks: set = set()
@@ -831,6 +852,7 @@ def worker():
             except Exception as e:  # noqa: BLE001
                 j["status"] = "error"
                 j["message"] = friendly_error(e)
+                j["interrupted"] = "INTERRUPTED" in str(e)
                 traceback.print_exc()
             j["finished"] = time.time()
             save_db()
@@ -1029,6 +1051,8 @@ def watcher():
 
 def friendly_error(e: Exception) -> str:
     s = str(e)
+    if "INTERRUPTED: " in s:
+        return "T" + s.split("INTERRUPTED: ", 1)[1][1:]
     low = s.lower()
     if "sign in to confirm" in low or "not a bot" in low:
         return ("YouTube blocked the download and none of your browsers' sign-ins worked. Fix: open Firefox, sign in to YouTube, "
@@ -3642,7 +3666,10 @@ if __name__ == "__main__":
             traceback.print_exc()
     except Exception:  # noqa: BLE001
         traceback.print_exc()
+    QUEUE.extend(i for i in RESUME_AT_START if i not in QUEUE)
     threading.Thread(target=worker, daemon=True).start()
+    if RESUME_AT_START:
+        WAKE.set()
     threading.Thread(target=auto_loop, daemon=True).start()
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
