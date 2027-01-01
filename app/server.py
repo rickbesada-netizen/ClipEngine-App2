@@ -898,7 +898,7 @@ def post_text(c: dict, camp: dict, platform: str) -> str:
 
 
 def yt_title(c: dict, camp: dict) -> str:
-    tags = " ".join(t if t.startswith("#") else "#" + t for t in camp.get("hashtags", []))
+    tags = " ".join(t if t.startswith(("#", "@")) else "#" + t for t in camp.get("hashtags", []))
     base = BR.fixer(camp.get("vocab") or [])((c.get("hook") or c.get("source_title") or "Clip").strip().rstrip("."))
     title = f"{base} {tags}".strip()
     return title[:95]
@@ -990,7 +990,7 @@ def whop_caption(c: dict, camp: dict) -> str:
     """The caption you'll post with, hashtags included, plus the account the brief asks you to tag."""
     fix = BR.fixer(camp.get("vocab") or [])
     hook = P.clean_text(fix((c.get("hook") or c.get("source_title") or "").strip()))
-    tags = " ".join(dict.fromkeys(t if t.startswith("#") else "#" + t for t in camp.get("hashtags", [])))
+    tags = " ".join(dict.fromkeys(t if t.startswith(("#", "@")) else "#" + t for t in camp.get("hashtags", [])))
     plats = [p_ for p_ in ("youtube", "tiktok", "instagram", "x", "facebook") if (camp.get("mentions") or {}).get(p_)]
     tag = (camp.get("mentions") or {}).get(plats[0]) if plats else ""
     return " ".join(x for x in (hook, tag, tags) if x).strip()
@@ -1116,7 +1116,11 @@ def _whop_campaign(cr: str):
 @APP.get("/api/whop/next")
 def whop_next():
     """For the browser helper on Whop: the next clip to submit as a draft, with its caption and account."""
-    camp = _whop_campaign(request.args.get("cr", "")) or campaign_by_id(request.args.get("campaign") or DB.get("campaign"))
+    cr = request.args.get("cr", "")
+    camp = _whop_campaign(cr) if cr else campaign_by_id(request.args.get("campaign") or DB.get("campaign"))
+    if not camp:  # never fill drafts for a different campaign than the Whop page you're on
+        return jsonify(unmatched=True, error="This Whop campaign isn't in Clip Engine. Add it from New campaigns "
+                                             "(or press Update there), then reload this page.")
     skip = set(x for x in (request.args.get("skip") or "").split(",") if x)
     allc = _whop_pool(camp["id"], include_done=True)
     pos = {x["id"]: i for i, x in enumerate(allc, 1)}
@@ -3173,8 +3177,8 @@ def campaign_upsert():
     for k in ("sources", "hashtags", "extra_tags", "keywords", "look_for", "platforms", "rules"):
         v = c.get(k) or []
         c[k] = [x.strip() for x in (v if isinstance(v, list) else str(v).splitlines()) if str(x).strip()]
-    c["hashtags"] = [h if h.startswith("#") else "#" + h for h in c["hashtags"]]
-    c["extra_tags"] = [h if h.startswith("#") else "#" + h for h in c["extra_tags"]]
+    c["hashtags"] = [h if h.startswith(("#", "@")) else "#" + h for h in c["hashtags"]]
+    c["extra_tags"] = [h if h.startswith(("#", "@")) else "#" + h for h in c["extra_tags"]]
     c["submit_within_min"] = int(c.get("submit_within_min") or 0)
     c.pop("auto_summary", None)
     if c.get("brief") and not c.get("brief_auto"):

@@ -1178,7 +1178,7 @@ def append_video(main: Path, extra: Path, out: Path, work: Path):
 
 
 def caption_text(hook: str, campaign: dict) -> str:
-    req = [t if t.startswith("#") else "#" + t for t in campaign.get("hashtags", []) if t]
-    extra = [t if t.startswith("#") else "#" + t for t in campaign.get("extra_tags", []) if t]
+    req = [t if t.startswith(("#", "@")) else "#" + t for t in campaign.get("hashtags", []) if t]
+    extra = [t if t.startswith(("#", "@")) else "#" + t for t in campaign.get("extra_tags", []) if t]
     tags = list(dict.fromkeys(req + extra))[:6]
     return f"{clean_text(hook)}\n\n{' '.join(tags)}".strip()

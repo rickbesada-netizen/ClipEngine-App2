@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Clip Engine: fill Whop drafts
 // @namespace    clipengine
-// @version      1.1
+// @version      1.2
 // @description  Fills the Whop "Submit a draft" form from Clip Engine: account, clip file and caption. You press Submit, or let it submit them one by one.
 // @match        https://contentrewards.com/*
 // @match        https://www.contentrewards.com/*
@@ -71,13 +71,16 @@
     if (!campaignId()) { box.hidden = true; return; }
     box.hidden = false;
     if (!(await findCE())) { st('Clip Engine isn\'t running on this computer. Open it, then reload this page.'); return; }
-    try { const n = await gm('/api/whop/next?cr=' + campaignId()); st(n.done ? 'No clips left to submit for ' + n.campaign + '.' : n.left + ' clip' + (n.left === 1 ? '' : 's') + ' ready for ' + n.campaign + (n.matched ? '' : ' (this Whop campaign isn\'t linked, so using Clip Engine\'s current campaign)') + '.'); }
+    try { const n = await gm('/api/whop/next?cr=' + campaignId());
+      if (n.unmatched) { st(n.error); return; }
+      st(n.done ? 'No clips left to submit for ' + n.campaign + '.' : n.left + ' clip' + (n.left === 1 ? '' : 's') + ' ready from Clip Engine campaign "' + n.campaign + '".'); }
     catch (e) { st(e.message + '. Open Clip Engine, then reload this page.'); }
   }
 
   async function fillOne() {
     const d = await openDialog();
     const n = await gm('/api/whop/next?cr=' + campaignId() + '&skip=' + SKIP.join(','));
+    if (n.unmatched) throw new Error(n.error);
     if (n.done) { st('All done: no clips left for ' + n.campaign + '.'); return null; }
     st('Clip ' + n.n + ': ' + n.name + '. Picking the account…');
     if (n.account) {
