@@ -505,6 +505,7 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
             <li><b>Many YouTube channels on one Google account.</b> If you made several channels on the same Google account, connect them here: Clip Engine opens Google's sign-in for each campaign in turn. Pick your Google account, then <b>pick the channel for that campaign</b>, and press Allow. It warns you if you pick a channel another campaign already has.
               <div class="row"><select id="mc-where"><option value="">Sign in in my normal browser</option></select>
                 <a class="btn" href="https://www.youtube.com/channel_switcher" target="_blank" rel="noopener">Make another channel</a></div>
+              <div id="mc-map" style="margin:8px 0"></div>
               <div id="mc-list" class="row" style="flex-wrap:wrap;gap:4px 14px"></div>
               <div class="row"><button class="go" id="mc-start" type="button">Connect channels one by one</button></div>
               <div id="mc-run"></div></li>
@@ -2102,6 +2103,17 @@ async function mcFill(){
   ws.value = keep;
   const box = $('#mc-list'); box.innerHTML = '';
   const yc = ((YTS && YTS.campaigns) || []);
+  // the plain answer to "what is linked to what"
+  const map = $('#mc-map'); map.innerHTML = '';
+  const tb = el('table'); tb.style.cssText = 'border-collapse:collapse;width:100%;max-width:640px;font-size:14px';
+  const hr = el('tr'); ['Campaign', 'Posts to this YouTube channel'].forEach(h => { const th = el('th', '', h); th.style.cssText = 'text-align:left;border-bottom:2px solid #111;padding:4px 8px'; hr.append(th); }); tb.append(hr);
+  (S.campaigns || []).forEach(c => { const y = yc.find(z => z.id === c.id) || {}; const tr = el('tr');
+    const a = el('td', '', c.name), b = el('td', '', y.own ? y.channel : (y.channel ? y.channel + ' (shared default channel)' : 'Not linked yet'));
+    [a, b].forEach(td => td.style.cssText = 'border-bottom:1px solid #ddd;padding:4px 8px'); if (!y.own) b.style.color = '#999'; else b.style.fontWeight = '700';
+    const dups = yc.filter(z => y.own && z.own && z.channel_id && z.channel_id === y.channel_id);
+    if (dups.length > 1){ b.style.color = '#b00'; b.textContent += '  (also used by ' + dups.filter(z => z.id !== c.id).map(z => z.name).join(', ') + ')'; }
+    tr.append(a, b); tb.append(tr); });
+  map.append(el('div', 'lbl', 'What is linked right now'), tb);
   (S.campaigns || []).forEach(c => { const y = yc.find(z => z.id === c.id) || {};
     const lb = el('label', 'hint'); lb.style.margin = '0'; const cb = el('input'); cb.type = 'checkbox'; cb.value = c.id; cb.checked = !y.own;
     lb.append(cb, document.createTextNode(' ' + c.name + (y.own ? ' (now ' + y.channel + ')' : ''))); box.append(lb); });
@@ -2116,6 +2128,7 @@ async function mcStart(){
 function mcStop(msg){ const r = MCR; if (r && r.timer) clearInterval(r.timer); MCR = null; $('#mc-run').innerHTML = '';
   if (r) $('#mc-run').append(el('p', 'hint', msg || ('Stopped. Connected ' + r.done + '.'))); loadYT().then(() => { loadPlatforms(); mcFill(); }); }
 function mcNext(ok){ const r = MCR; if (!r) return; if (r.timer) clearInterval(r.timer); if (ok) r.done++; r.i++;
+  loadYT().then(() => { loadPlatforms(); mcFill(); }).catch(() => {});
   if (r.i >= r.ids.length){ mcStop('All done: ' + r.done + ' channel' + (r.done === 1 ? '' : 's') + ' connected.'); return; }
   setTimeout(mcStep, 600); }
 async function mcStep(){
@@ -2134,7 +2147,8 @@ async function mcStep(){
   row.append(again, skip, stop); now.append(row); box.append(now); now.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const before = (((YTS && YTS.campaigns) || []).find(z => z.id === cid) || {}).channel_id || null;
   try { url = (await api('/api/youtube/connect', { campaign: cid, own: true })).url; } catch (e) { msg.textContent = e.message; return; }
-  open();
+  if (r.where) open();
+  else { again.textContent = 'Open Google sign-in for ' + c.name; again.className = 'go'; again.focus(); }
   r.timer = setInterval(async () => { if (MCR !== r) return; let st; try { st = await api('/api/youtube'); } catch (e) { return; }
     YTS = st; const me = (st.campaigns || []).find(z => z.id === cid);
     if (!me || !me.own || !me.channel_id || me.channel_id === before) return;
