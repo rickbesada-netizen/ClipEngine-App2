@@ -248,6 +248,16 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
   <section id="tab-clips" hidden>
     <div style="display:flex;flex-direction:column;gap:14px">
       <div id="due"></div>
+      <div class="panel" id="whop-panel">
+        <div class="row" style="justify-content:space-between"><h2>Submit drafts to Whop</h2><span class="hint" id="whop-count"></span></div>
+        <p class="hint">Whop wants the video file and its caption for each draft. Make a folder (or zip) of the next clips: the files are numbered like the list below, so clip 07 is the file starting "07 -". In Whop: click upload, pick that file, press <b>Copy caption</b> here and paste it, submit, then tick <b>Submitted</b>. Captions already have the hashtags, the account to tag and the right spellings.</p>
+        <div class="row" style="flex-wrap:wrap;align-items:center"><label class="hint" style="margin:0">Next <input type="number" id="whop-n" value="20" min="1" max="200" style="width:70px"> clips</label>
+          <button class="go" id="whop-folder" type="button">Make a folder</button>
+          <button class="btn" id="whop-zip" type="button">Download as a zip</button>
+          <label class="hint" style="margin:0"><input type="checkbox" id="whop-show-done"> Show submitted</label></div>
+        <p class="hint" id="whop-msg"></p>
+        <div id="whop-list" style="max-height:520px;overflow:auto"></div>
+      </div>
       <div class="panel" id="ytpanel">
         <div class="row" style="justify-content:space-between"><h2>Post to YouTube</h2><span class="hint" id="yt-watch-state"></span></div>
         <ol class="steps">
@@ -782,6 +792,7 @@ function showAmounts(){
   api('/api/settings', { settings, campaign: campaign.id }).catch(e => toast(e.message));
 }));
 function setCampaign(id){
+  setTimeout(() => { try { loadWhop(); } catch (e) {} }, 300);
   const changed = !campaign || campaign.id !== id;
   if (campaign && changed) drafts[campaign.id] = $('#urls').value;
   campaign = S.campaigns.find(c => c.id === id) || S.campaigns[0];
@@ -1554,6 +1565,43 @@ async function loadWatch(){
     $('#yt-watch-state').textContent = bits.join(' · ');
   } catch (e) {}
 }
+/* Whop drafts: numbered files + one-click captions, tick as you submit */
+let WHOP = null;
+async function loadWhop(){
+  if (!campaign) return;
+  try { WHOP = await api('/api/whop/queue?campaign=' + encodeURIComponent(campaign.id)); } catch (e) { return; }
+  $('#whop-count').textContent = WHOP.left + ' to submit \u00b7 ' + WHOP.done + ' submitted';
+  const box = $('#whop-list'); box.innerHTML = '';
+  const show = $('#whop-show-done').checked;
+  const items = WHOP.items.filter(x => show || !x.done);
+  if (!items.length){ box.append(el('p', 'hint', WHOP.items.length ? 'Every clip is submitted. Tick "Show submitted" to see them.' : 'No clips yet for this campaign.')); return; }
+  const w = String(WHOP.items.length).length < 2 ? 2 : String(WHOP.items.length).length;
+  items.forEach(x => {
+    const r = el('div', 'row'); r.style.cssText = 'align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line,#eee);flex-wrap:wrap' + (x.done ? ';opacity:.55' : '');
+    const num = el('b', 'mono', String(x.n).padStart(w, '0')); num.style.minWidth = '34px';
+    const t = el('span', '', x.hook); t.style.cssText = 'flex:1 1 220px';
+    const meta = el('span', 'hint', x.secs + ' s' + (x.too_big ? ' \u00b7 over 256 MB, too big for Whop' : ''));
+    const cp = el('button', 'go', 'Copy caption'); cp.type = 'button'; cp.title = x.caption;
+    cp.onclick = () => { copy(x.caption); [...box.querySelectorAll('.whop-cur')].forEach(n => n.classList.remove('whop-cur')); r.classList.add('whop-cur'); r.style.background = '#fff6cc'; };
+    let fileBtn;
+    if (IS_REMOTE){ fileBtn = el('a', 'btn', 'Download'); fileBtn.href = '/clips/' + String(x.file).split(/[\\/]/).map(encodeURIComponent).join('/'); fileBtn.setAttribute('download', ''); }
+    else { fileBtn = el('button', 'btn', 'Show file'); fileBtn.type = 'button'; fileBtn.onclick = () => api('/api/open', { file: x.file }).catch(e => toast(e.message)); }
+    const done = el('label', 'hint'); done.style.margin = '0'; const cb = el('input'); cb.type = 'checkbox'; cb.checked = x.done;
+    cb.onchange = () => api('/api/whop/mark', { ids: [x.id], done: cb.checked }).then(loadWhop).catch(e => toast(e.message));
+    done.append(cb, document.createTextNode(' Submitted'));
+    r.append(num, t, meta, cp, fileBtn, done); box.append(r);
+  });
+}
+$('#whop-show-done').onchange = loadWhop;
+$('#whop-folder').onclick = async () => {
+  try { const r = await api('/api/whop/folder', { campaign: campaign.id, count: +$('#whop-n').value || 20 }, 'POST', 300000);
+    $('#whop-msg').textContent = r.count + ' clips copied to ' + r.folder + (IS_REMOTE ? ' (on the computer Clip Engine runs on). Use Download as a zip to get them on this device.' : ' (the folder just opened). captions.txt has every caption too.'); loadWhop();
+  } catch (e) { $('#whop-msg').textContent = e.message; } };
+$('#whop-zip').onclick = () => { const n = +$('#whop-n').value || 20;
+  const a = document.createElement('a'); a.href = '/api/whop/zip?campaign=' + encodeURIComponent(campaign.id) + '&count=' + n; a.download = ''; document.body.append(a); a.click(); a.remove();
+  $('#whop-msg').textContent = 'Downloading the next ' + n + ' clips as a zip (with captions.txt). Unzip it, then upload each numbered file.'; setTimeout(loadWhop, 4000); };
+setInterval(() => { if (!$('#tab-clips').hidden) loadWhop(); }, 30000);
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.tabs [data-tab=clips]')) setTimeout(loadWhop, 200); }, true);
 $('#yt-batch').onclick = async () => {
   const b = $('#yt-batch'); b.disabled = true;
   try {

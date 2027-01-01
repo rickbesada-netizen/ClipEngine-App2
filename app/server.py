@@ -980,6 +980,129 @@ def yt_batch():
                    tags=", ".join(t.lstrip("#") for t in [*camp.get("hashtags", []), *camp.get("extra_tags", [])]))
 
 
+# ---------------------------------------------------------------- Whop drafts (upload the file + caption for approval)
+WHOP_MAX_BYTES = 256 * 1024 * 1024
+
+
+def whop_caption(c: dict, camp: dict) -> str:
+    """The caption you'll post with, hashtags included, plus the account the brief asks you to tag."""
+    fix = BR.fixer(camp.get("vocab") or [])
+    hook = P.clean_text(fix((c.get("hook") or c.get("source_title") or "").strip()))
+    tags = " ".join(dict.fromkeys(t if t.startswith("#") else "#" + t for t in camp.get("hashtags", [])))
+    plats = [p_ for p_ in ("youtube", "tiktok", "instagram", "x", "facebook") if (camp.get("mentions") or {}).get(p_)]
+    tag = (camp.get("mentions") or {}).get(plats[0]) if plats else ""
+    return " ".join(x for x in (hook, tag, tags) if x).strip()
+
+
+def _whop_pool(camp_id: str, ids=None, include_done=False) -> list:
+    with LOCK:
+        pool = [c for c in DB["clips"] if c["campaign"] == camp_id and clip_path(c).exists()
+                and c.get("status") != "rejected" and (include_done or not c.get("whop_draft"))]
+    if ids:
+        want = set(ids)
+        pool = [c for c in pool if c["id"] in want]
+    return sorted(pool, key=lambda c: c.get("created", 0))
+
+
+@APP.get("/api/whop/queue")
+def whop_queue():
+    camp = campaign_by_id(request.args.get("campaign"))
+    items = []
+    for i, c in enumerate(_whop_pool(camp["id"], include_done=True), 1):
+        try:
+            size = clip_path(c).stat().st_size
+        except OSError:
+            size = 0
+        items.append({"id": c["id"], "n": i, "hook": c.get("hook") or c.get("source_title") or "Clip",
+                      "caption": whop_caption(c, camp), "file": c.get("file"), "size": size, "too_big": size > WHOP_MAX_BYTES,
+                      "secs": round(float(c.get("end", 0)) - float(c.get("start", 0)), 1), "done": bool(c.get("whop_draft")),
+                      "batch_n": c.get("whop_n")})
+    return jsonify(items=items, left=sum(1 for x in items if not x["done"]), done=sum(1 for x in items if x["done"]))
+
+
+@APP.post("/api/whop/mark")
+def whop_mark():
+    b = request.get_json(force=True) or {}
+    with LOCK:
+        for c in DB["clips"]:
+            if c["id"] in set(b.get("ids") or []):
+                if b.get("done", True):
+                    c["whop_draft"] = time.time()
+                else:
+                    c.pop("whop_draft", None)
+    save_db()
+    return jsonify(ok=True)
+
+
+def _whop_files(camp, pool):
+    """(clip, file name, caption) with numbered names that match the list: "01 - Your AI agent sounds sure.mp4"."""
+    out, used = [], set()
+    allc = _whop_pool(camp["id"], include_done=True)
+    pos = {x["id"]: i for i, x in enumerate(allc, 1)}  # the same number as in the list on screen
+    width = max(2, len(str(len(allc))))
+    for c in pool:
+        i = pos.get(c["id"], 0)
+        base = safe_filename(BR.fixer(camp.get("vocab") or [])(c.get("hook") or "Clip"))[:70]
+        name = f"{str(i).zfill(width)} - {base}"
+        k = 2
+        while name.lower() in used:
+            name = f"{str(i).zfill(width)} - {base} {k}"; k += 1
+        used.add(name.lower())
+        out.append((c, name + ".mp4", whop_caption(c, camp)))
+    return out
+
+
+@APP.post("/api/whop/folder")
+def whop_folder():
+    """Copies the next clips to a folder, numbered like the list, with captions.txt beside them."""
+    import shutil
+    b = request.get_json(force=True) or {}
+    camp = campaign_by_id(b.get("campaign"))
+    pool = _whop_pool(camp["id"], b.get("ids"))[: int(b.get("count") or 20)]
+    if not pool:
+        return jsonify(error="No clips left to submit for this campaign."), 400
+    folder = P.CLIP_DIR / campaign_folder_name(camp["id"]) / "Whop drafts" / time.strftime("%Y-%m-%d %H%M")
+    folder.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for c, name, cap in _whop_files(camp, pool):
+        shutil.copy2(clip_path(c), folder / name)
+        lines.append(f"{name}\n{cap}\n")
+        with LOCK:
+            c["whop_n"] = name.split(" - ")[0]
+    (folder / "captions.txt").write_text("\n".join(lines), encoding="utf-8")
+    save_db()
+    if _is_local_request():
+        try:
+            open_path(folder)
+        except Exception:  # noqa: BLE001
+            pass
+    return jsonify(ok=True, count=len(pool), folder=str(folder), ids=[c["id"] for c in pool])
+
+
+@APP.get("/api/whop/zip")
+def whop_zip():
+    """The same batch as one zip download (for a phone or another laptop)."""
+    import zipfile
+    import tempfile
+    camp = campaign_by_id(request.args.get("campaign"))
+    ids = [x for x in (request.args.get("ids") or "").split(",") if x]
+    pool = _whop_pool(camp["id"], ids or None)[: int(request.args.get("count") or 20)]
+    if not pool:
+        return jsonify(error="No clips left to submit for this campaign."), 400
+    tmp = Path(tempfile.mkdtemp(prefix="whop_")) / f"{safe_filename(camp['name'])} Whop drafts.zip"
+    lines = []
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+        for c, name, cap in _whop_files(camp, pool):
+            z.write(clip_path(c), name)
+            lines.append(f"{name}\n{cap}\n")
+            with LOCK:
+                c["whop_n"] = name.split(" - ")[0]
+        z.writestr("captions.txt", "\n".join(lines))
+    save_db()
+    from flask import send_file
+    return send_file(tmp, as_attachment=True, download_name=tmp.name)
+
+
 def match_posts(camp_id: str) -> dict:
     """Finds this campaign's clips on your public channel and fills in their post links."""
     url = _channel_for(camp_id)
