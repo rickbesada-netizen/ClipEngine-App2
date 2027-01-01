@@ -1313,25 +1313,50 @@ def _update_busy() -> bool:
         return any((c.get("yt_upload") or {}).get("state") == "uploading" for c in DB.get("clips", []))
 
 
+UPDATE_SOON = threading.Event()  # someone asked to update: do it the moment the current clips finish
+
+
+def _busy_count() -> int:
+    with LOCK:
+        return sum(1 for j in DB.get("jobs", []) if j.get("status") in ("running", "queued"))
+
+
 def auto_update_loop():
     """Checks GitHub every 20 minutes and installs a new version by itself once nothing is running.
     The open page notices the restart and reloads, so there is nothing to click or download."""
-    time.sleep(60)
+    UPDATE_SOON.wait(60)
     while True:
         wait = 20 * 60
         try:
-            if DB["settings"].get("auto_update", True) and UPDATE_SERVICE.can_update() \
+            if (DB["settings"].get("auto_update", True) or UPDATE_SOON.is_set()) and UPDATE_SERVICE.can_update() \
                     and UPDATE_SERVICE.status().get("phase") not in ("downloading", "installing"):
                 st = UPDATE_SERVICE.check(force=True)
                 if st.get("available"):
                     if _update_busy():
-                        wait = 2 * 60  # try again soon, once the current jobs finish
+                        wait = 30 if UPDATE_SOON.is_set() else 2 * 60  # try again soon, once the current jobs finish
                     else:
                         print(f"Updating Clip Engine to build {st.get('latest')}", flush=True)
                         UPDATE_SERVICE.start()
+                else:
+                    UPDATE_SOON.clear()
         except Exception:  # noqa: BLE001  offline or GitHub busy: try again later
             pass
-        time.sleep(wait)
+        UPDATE_SOON.wait(wait) if not UPDATE_SOON.is_set() else time.sleep(wait)
+
+
+@APP.get("/api/busy")
+def busy_now():
+    """For the installer: are clips being made, so installing now would stop them?"""
+    return jsonify(busy=_update_busy(), jobs=_busy_count(), can_update_itself=UPDATE_SERVICE.can_update())
+
+
+@APP.post("/api/update/soon")
+def update_soon():
+    """Update as soon as the current clips finish (from the installer, or Update while clips run)."""
+    if not UPDATE_SERVICE.can_update():
+        return jsonify(ok=False, error="This copy can't update itself"), 409
+    UPDATE_SOON.set()
+    return jsonify(ok=True, jobs=_busy_count())
 
 
 @APP.get("/api/build")
@@ -1365,7 +1390,8 @@ def update_install():
     if origin not in (f"http://127.0.0.1:{RUN_PORT}", f"http://{request.host}"):
         return jsonify(error="Update requests must come from the local ClipEngine window"), 403
     if _update_busy():
-        return jsonify(error="Finish or stop all clip jobs before updating. Your clips will be preserved."), 409
+        UPDATE_SOON.set()
+        return jsonify(ok=True, waiting=True, jobs=_busy_count())
     result = UPDATE_SERVICE.start()
     return (jsonify(result), 200) if result["ok"] else (jsonify(error=result["error"]), 409)
 

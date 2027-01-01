@@ -632,7 +632,11 @@ async function startClipEngineUpdate() {
   if (updateInProgress) return;
   $('#app-update-banner').hidden = false;
   try {
-    await api('/api/update/install', {}, 'POST', 20000);
+    const r0 = await api('/api/update/install', {}, 'POST', 20000);
+    if (r0.waiting){  // clips are being made: don't stop them, update the moment they finish
+      $('#app-update-progress').textContent = 'Waiting for ' + r0.jobs + ' clip job' + (r0.jobs === 1 ? '' : 's') + ' to finish, then it updates by itself. Nothing gets stopped.';
+      $('#app-update-install').disabled = true; return;
+    }
     updateInProgress = true;
     $('#app-update-install').disabled = true;
     $('#app-update-dismiss').hidden = true;
@@ -665,7 +669,7 @@ $('#upd-check').onclick = async () => {
   if (!st.installed){ m.textContent = 'This copy (a developer copy) can\u2019t update itself. Download the newest installer above.'; return; }
   if (st.error){ m.textContent = st.error; return; }
   if (!st.available){ m.textContent = 'You have the newest version (build ' + st.build + ').'; return; }
-  if (st.busy){ m.textContent = 'Build ' + st.latest + ' is ready. It installs by itself as soon as the clips being made or uploaded finish.'; return; }
+  if (st.busy){ api('/api/update/soon', {}).catch(() => {}); m.textContent = 'Build ' + st.latest + ' is ready. It installs by itself the moment the clips being made or uploaded finish, so nothing gets stopped.'; return; }
   m.textContent = 'Installing build ' + st.latest + '... this page reloads by itself in about a minute.';
   startClipEngineUpdate(false);
 };
