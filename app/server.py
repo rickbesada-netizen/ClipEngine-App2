@@ -97,7 +97,8 @@ for j in DB["jobs"]:
         else:
             j["status"], j["message"], j["progress"] = "queued", "Carrying on after Clip Engine restarted", 0
             RESUME_AT_START.append(j["id"])
-    elif (j["status"] == "error" and j.get("interrupted") and not j.get("auto_resumed")
+    elif (j["status"] == "error" and (j.get("interrupted") or "stopped suddenly without giving a reason (code 0x1)" in (j.get("message") or ""))
+          and not j.get("auto_resumed")
           and time.time() - (j.get("finished") or 0) < 6 * 3600):
         # killed mid-clip because the app was closed or updated: try again once, automatically
         j["status"], j["message"], j["progress"], j["auto_resumed"] = "queued", "Carrying on after Clip Engine restarted", 0, True
@@ -1515,6 +1516,23 @@ def add_jobs():
     save_db()
     WAKE.set()
     return jsonify(ok=True, jobs=made)
+
+
+@APP.post("/api/jobs/retry-failed")
+def jobs_retry_failed():
+    """Puts every failed or stopped video of a campaign back in the queue."""
+    camp = (request.get_json(force=True) or {}).get("campaign")
+    n = 0
+    with LOCK:
+        for j in DB["jobs"]:
+            if j["status"] in ("error", "stopped") and (not camp or j.get("campaign") == camp):
+                j.update(status="queued", progress=0, message="Waiting")
+                if j["id"] not in QUEUE:
+                    QUEUE.append(j["id"])
+                n += 1
+    WAKE.set()
+    save_db()
+    return jsonify(ok=True, count=n)
 
 
 @APP.post("/api/jobs/<jid>/<action>")

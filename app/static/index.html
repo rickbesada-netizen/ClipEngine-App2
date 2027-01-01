@@ -234,6 +234,8 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       </div>
       <div class="panel">
         <h2>2 · Progress</h2>
+        <div class="row" id="jobs-retry-row" hidden><button class="btn" id="jobs-retry-all" type="button">Retry all failed</button>
+          <button class="btn" id="jobs-clear-failed" type="button">Remove all failed</button></div>
         <p class="hint" id="jobs-note" hidden></p>
         <div class="jobs" id="jobs"></div>
       </div>
@@ -983,6 +985,10 @@ async function loadOllama(){
   } catch (e) {}
 }
 $('#cleanup').onclick = async () => { try { const r = await api('/api/cleanup', {}); toast('Freed ' + r.freed_mb + ' MB'); } catch (e) { toast(e.message); } };
+$('#jobs-retry-all').onclick = () => api('/api/jobs/retry-failed', { campaign: campaign.id }).then(r => { toast(r.count + ' back in the queue'); poll(true); }).catch(e => toast(e.message));
+$('#jobs-clear-failed').onclick = async () => { const ids = S.jobs.filter(j => j.campaign === campaign.id && (j.status === 'error' || j.status === 'stopped')).map(j => j.id);
+  if (!ids.length || !confirm('Remove ' + ids.length + ' failed video' + (ids.length === 1 ? '' : 's') + ' from this list? (Clips already made stay.)')) return;
+  for (const id of ids) await api('/api/jobs/' + id + '/remove', {}).catch(() => {}); poll(true); };
 $('#open-folder').onclick = () => IS_REMOTE ? toast('That folder is on the computer Clip Engine runs on. Use Download on each clip to get it on this device.') : api('/api/open', { campaign: campaign.id }).catch(e => toast(e.message));
 
 /* jobs */
@@ -990,6 +996,9 @@ function renderJobs(){
   renderAuto();
   // only this campaign's videos: the one being made, then what's next, then finished ones
   const jobs = S.jobs.filter(j => campaign && j.campaign === campaign.id);
+  const failed = jobs.filter(j => j.status === 'error' || j.status === 'stopped');
+  $('#jobs-retry-row').hidden = failed.length < 2;
+  $('#jobs-retry-all').textContent = 'Retry all ' + failed.length + ' failed';
   const left = S.left || {}, here = campaign && left[campaign.id];
   const others = S.campaigns.filter(c => campaign && c.id !== campaign.id && left[c.id]).map(c => c.name + ' (' + (left[c.id].running + left[c.id].waiting) + ' left)');
   const bits = [];
