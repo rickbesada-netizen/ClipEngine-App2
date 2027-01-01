@@ -637,8 +637,9 @@ def whisper(model_name: str):
     return _MODELS[model_name]
 
 
-def transcribe(wav: Path, model_name: str, windows: list[tuple[float, float]] | None, progress, cancel) -> list[dict]:
-    """Returns segments: {start,end,text,words:[{s,e,w}]} in source time."""
+def transcribe(wav: Path, model_name: str, windows: list[tuple[float, float]] | None, progress, cancel, hint: str = "") -> list[dict]:
+    """Returns segments: {start,end,text,words:[{s,e,w}]} in source time. `hint` names the brands and people
+    the transcriber will hear, so it writes "TestMu" instead of "test me"."""
     model = whisper(model_name)
     spans = windows or [(0.0, None)]
     segs: list[dict] = []
@@ -655,7 +656,8 @@ def transcribe(wav: Path, model_name: str, windows: list[tuple[float, float]] | 
             w.setpos(start_f)
             audio = np.frombuffer(w.readframes(end_f - start_f), dtype=np.int16).astype(np.float32) / 32768.0
             length = len(audio) / sr
-            it, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=True, beam_size=1)
+            it, _ = model.transcribe(audio, language="en", word_timestamps=True, vad_filter=True, beam_size=1,
+                                     initial_prompt=hint or None)
             for s in it:
                 if cancel():
                     raise Cancelled()
@@ -766,6 +768,10 @@ def title_hook(title: str) -> str:
     return clean_text(re.sub(r"\s+", " ", t).strip()[:60])
 
 
+GREETING_RX = re.compile(r"^\W*(hi|hello|hey|welcome|good (morning|afternoon|evening)|thank you|thanks( so much)? for|"
+                         r"so (today|let me introduce)|my name is|let me introduce|say hello|nice to (meet|be))\b", re.I)
+
+
 def score_candidates(segs: list[dict], loud: np.ndarray, heat: np.ndarray | None, min_len: float, max_len: float, keywords: list[str]) -> list[dict]:
     kw = [k.strip().lower() for k in keywords if k.strip()]
     cands = []
@@ -804,6 +810,9 @@ def score_candidates(segs: list[dict], loud: np.ndarray, heat: np.ndarray | None
             reasons.append("strong opening line")
         if "?" in first:
             sc += 0.5
+        if GREETING_RX.search(first):
+            sc -= 1.5  # "hi everyone, welcome to..." is never the moment people share
+            reasons.append("starts with a greeting")
         laughs = len(LAUGH_RX.findall(text))
         if laughs:
             sc += 0.8 * min(laughs, 3)

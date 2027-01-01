@@ -267,6 +267,18 @@ def parse(text: str) -> dict:
     }
 
 
+def with_brief_rules(draft: dict) -> dict:
+    """Adds what the brief says about length, tagging, description links, credit, logo and spellings."""
+    import brief_rules as BR
+    x = BR.extract(draft.get("brief", ""), draft.get("name", ""), draft.get("hashtags"))
+    out = dict(draft)
+    out.update({k: v for k, v in x.items() if k != "look_keywords"})
+    out["keywords"] = list(dict.fromkeys([*(draft.get("keywords") or []), *x.get("look_keywords", [])]))[:16]
+    out["brief_auto"] = 1
+    out["auto_summary"] = BR.summary(x)
+    return out
+
+
 def refine_with_ollama(text: str, draft: dict, model: str) -> dict:
     """Optional: a free local model double-checks the fields. Falls back to the draft on any problem."""
     prompt = ("Extract a clipping campaign brief into JSON with keys: name (creator or brand being clipped, short), "

@@ -34,6 +34,7 @@ import youtube as YT  # noqa: E402
 import meta as META  # noqa: E402
 import tiktok as TT  # noqa: E402
 import campaign_import as CI  # noqa: E402
+import brief_rules as BR  # noqa: E402
 import kit as KIT  # noqa: E402
 import cloudsync as CS  # noqa: E402
 import finder as FIND  # noqa: E402
@@ -746,6 +747,13 @@ def process(j: dict):
     heat = P.heat_curve(meta.get("heatmap"), dur)
     n = int(settings["clips_per_video"])
     min_len, max_len = float(settings["min_len"]), float(settings["max_len"])
+    bl = camp.get("brief_len") or [None, None]
+    if bl[0] and min_len < bl[0] or bl[1] and max_len > bl[1]:  # stay inside what the brief allows
+        lo, hi = max(min_len, bl[0] or 0), min(max_len, bl[1] or max_len)
+        if hi - lo < 5:
+            lo, hi = camp.get("clip_min") or lo, camp.get("clip_max") or hi
+        progress(f"The brief wants {bl[0] or 0} to {bl[1] or 'any'} s clips: using {lo:g} to {hi:g} s", 0.05)
+        min_len, max_len = float(lo), float(hi)
     silent = not info.get("audio", True)
     if silent:
         # video with no sound track (e.g. a "videoplayback" file saved from YouTube): pick by on-screen action
@@ -761,7 +769,8 @@ def process(j: dict):
         if dur > 30 * 60:
             windows = P.find_windows(dur, loud, heat, max(6, n * 4), max_len + 20)
             progress(f"Long video: transcribing the {len(windows)} most promising parts", 0.3)
-        segs = P.transcribe(wav, settings["whisper_model"], windows, progress, cancel)
+        segs = P.transcribe(wav, settings["whisper_model"], windows, progress, cancel, BR.glossary(camp.get("vocab") or []))
+    segs = BR.fix_segments(segs, camp.get("vocab") or [])
     spoken = sum(len(s_["words"]) or len(s_["text"].split()) for s_ in segs)
     progress("Finding the best moments", 0.72)
     if dur and dur <= max_len + 3:
@@ -860,9 +869,35 @@ def worker():
 
 
 # ---------------------------------------------------------------- YouTube Studio batch + post watcher
+def post_text(c: dict, camp: dict, platform: str) -> str:
+    """The caption or description for one platform, with what the brief asks for: the account to tag there,
+    credit to the talk it came from, and any link the description needs."""
+    text = (c.get("caption") or P.caption_text(c.get("hook") or "", camp)).strip()
+    fix = BR.fixer(camp.get("vocab") or [])
+    text = fix(text)
+    extra = []
+    tag = (camp.get("mentions") or {}).get(platform)
+    if tag and tag.lower() not in text.lower():
+        extra.append(tag)
+    if platform == "youtube":
+        src = (c.get("source_title") or "").strip()
+        if camp.get("credit_speaker") and src and src.lower() not in text.lower():
+            extra.append("From: " + fix(src))
+        for u in camp.get("desc_links") or []:
+            if u not in text:
+                extra.append(u)
+    if not extra:
+        return text
+    body, tags = text, ""
+    m = re.search(r"\n\n((?:#\w+\s*)+)$", text)
+    if m:  # keep the hashtags last
+        body, tags = text[:m.start()].rstrip(), m.group(1).strip()
+    return "\n\n".join(x for x in (body, "\n".join(extra), tags) if x)
+
+
 def yt_title(c: dict, camp: dict) -> str:
     tags = " ".join(t if t.startswith("#") else "#" + t for t in camp.get("hashtags", []))
-    base = (c.get("hook") or c.get("source_title") or "Clip").strip().rstrip(".")
+    base = BR.fixer(camp.get("vocab") or [])((c.get("hook") or c.get("source_title") or "Clip").strip().rstrip("."))
     title = f"{base} {tags}".strip()
     return title[:95]
 
@@ -1982,7 +2017,7 @@ def yt_upload(cid):
 
     def run():
         try:
-            r = YT.upload(clip_path(c), title, c.get("caption", ""), tags, privacy,
+            r = YT.upload(clip_path(c), title, post_text(c, camp, "youtube"), tags, privacy,
                           lambda f: c["yt_upload"].update(progress=round(f, 3)), campaign=c["campaign"])
             with LOCK:
                 c["yt_upload"] = {"state": "done", "progress": 1, **r}
@@ -2692,11 +2727,11 @@ def social_post(cid):
         try:
             prog = lambda f: social[platform].update(progress=round(f, 3))  # noqa: E731
             if platform == "tiktok":
-                r = TT.post_video(c["campaign"], clip_path(c), c.get("caption", ""), body["privacy"],
+                r = TT.post_video(c["campaign"], clip_path(c), post_text(c, campaign_by_id(c["campaign"]), "tiktok"), body["privacy"],
                                   bool(body.get("comment", True)), bool(body.get("duet", True)), bool(body.get("stitch", True)), prog)
             else:
                 fn = META.post_instagram if platform == "instagram" else META.post_facebook
-                r = fn(c["campaign"], clip_path(c), c.get("caption", ""), prog)
+                r = fn(c["campaign"], clip_path(c), post_text(c, campaign_by_id(c["campaign"]), platform), prog)
             with LOCK:
                 social[platform] = {"state": "done", "progress": 1, **r}
                 c["posts"].append({"platform": label, "url": r["url"], "at": time.time(), "auto": True})
@@ -2834,7 +2869,7 @@ def campaign_zip_import():
     draft["id"] = re.sub(r"[^a-z0-9]+", "", draft["name"].lower())[:24] if draft["name"] else ""
     draft["stage"] = token
     draft["exists"] = draft.get("id") in {c["id"] for c in campaigns()}
-    return jsonify(campaign=draft, found={"videos": len(res["videos"]), "assets": len(res["assets"]), "docs": len(res["docs"])},
+    return jsonify(campaign=CI.with_brief_rules(draft), found={"videos": len(res["videos"]), "assets": len(res["assets"]), "docs": len(res["docs"])},
                    read_text=len(text.strip()) >= 30)
 
 
@@ -2936,7 +2971,7 @@ def import_from_links(urls: list):
         return jsonify(error=" ".join(notes) or "Couldn't read any of those links."), 400
     draft["sources"] = list(dict.fromkeys([x for x in draft.get("sources", []) if "accounts.google.com" not in x] + footage))
     draft["exists"] = bool(draft.get("id")) and draft["id"] in {c["id"] for c in campaigns()}
-    return jsonify(campaign=draft, notes=notes, read=len(texts), footage=len(footage))
+    return jsonify(campaign=CI.with_brief_rules(draft), notes=notes, read=len(texts), footage=len(footage))
 
 
 @APP.post("/api/campaigns/import")
@@ -2959,7 +2994,7 @@ def campaign_import():
         existing = {c["id"] for c in campaigns()}
         if draft["id"] in existing:
             draft["exists"] = True
-        return jsonify(campaign=draft)
+        return jsonify(campaign=CI.with_brief_rules(draft))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         return jsonify(error=str(e)[:300]), 400
@@ -2979,6 +3014,9 @@ def campaign_upsert():
     c["hashtags"] = [h if h.startswith("#") else "#" + h for h in c["hashtags"]]
     c["extra_tags"] = [h if h.startswith("#") else "#" + h for h in c["extra_tags"]]
     c["submit_within_min"] = int(c.get("submit_within_min") or 0)
+    c.pop("auto_summary", None)
+    if c.get("brief") and not c.get("brief_auto"):
+        c = CI.with_brief_rules(c); c.pop("auto_summary", None)
     c.setdefault("look_for_short", "funny, memorable or quotable")
     c.setdefault("handle_base", c["id"][:14])
     lst = campaigns()
@@ -2992,7 +3030,43 @@ def campaign_upsert():
         DB["campaign"] = c["id"]
     save_db()
     note = apply_stage(c["id"], stage) if stage else ""
-    return jsonify(ok=True, id=c["id"], note=note)
+    brief_note = apply_brief_settings(c["id"], c, force=True)
+    return jsonify(ok=True, id=c["id"], note=" ".join(x for x in (note, brief_note) if x))
+
+
+def apply_brief_settings(cid: str, c: dict, force: bool = False) -> str:
+    """Puts the brief's clip length and logo rule into the campaign's own settings."""
+    if not c.get("clip_min") and not c.get("keep_logo"):
+        return ""
+    with LOCK:
+        own = DB.setdefault("camp_amounts", {}).setdefault(cid, dict(amounts_for(cid)))
+        a, b = (c.get("brief_len") or [None, None])
+        cur_lo, cur_hi = float(own.get("min_len") or 0), float(own.get("max_len") or 0)
+        outside = (a and cur_lo < a) or (b and cur_hi > b) or not cur_lo
+        changed = []
+        if c.get("clip_min") and (force or outside):
+            own["min_len"], own["max_len"] = c["clip_min"], c["clip_max"]
+            changed.append(f"clips {c['clip_min']} to {c['clip_max']} s")
+        if c.get("keep_logo") and own.get("layout") in (None, "", "auto", "face"):
+            own["layout"] = "fit"
+            changed.append("full-frame layout")
+    save_db()
+    return ("Set from the brief: " + ", ".join(changed) + ".") if changed else ""
+
+
+def brief_migrate():
+    """Campaigns saved before Clip Engine read briefs for settings: read theirs once now."""
+    lst, changed = campaigns(), False
+    for i, c in enumerate(lst):
+        if c.get("brief") and not c.get("brief_auto"):
+            try:
+                lst[i] = CI.with_brief_rules(c); lst[i].pop("auto_summary", None)
+                apply_brief_settings(c["id"], lst[i])
+                changed = True
+            except Exception as e:  # noqa: BLE001
+                print("brief rules:", c.get("id"), e, flush=True)
+    if changed:
+        write_campaigns_text(json.dumps(lst, indent=2), encoding="utf-8")
 
 
 @APP.delete("/api/campaigns/<cid>")
@@ -3230,7 +3304,7 @@ def finder_import():
     draft["exists"] = draft["id"] in {c["id"] for c in campaigns()}
     draft["read_rules"] = read_rules
     draft["description"] = it.get("description", "")
-    return jsonify(campaign=draft)
+    return jsonify(campaign=CI.with_brief_rules(draft))
 
 
 # ---------------------------------------------------------------- shared clips folder (OneDrive / Google Drive)
@@ -3718,6 +3792,10 @@ if __name__ == "__main__":
     threading.Thread(target=watcher, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=finder_loop, daemon=True).start()
+    try:
+        brief_migrate()
+    except Exception as e:  # noqa: BLE001
+        print("brief rules:", e, flush=True)
     threading.Thread(target=auto_update_loop, daemon=True).start()
     app_updater.clean_leftovers()
     threading.Thread(target=fix_sworn_clips, daemon=True).start()

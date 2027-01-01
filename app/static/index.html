@@ -1313,6 +1313,8 @@ function fillForm(c){
   $('#cf-join').value = c.join_url || ''; $('#cf-keywords').value = (c.keywords || []).join(', ');
   $('#cf-look').value = (c.look_for || []).join('\n'); $('#cf-rules').value = (c.rules || []).join('\n');
   $('#cf-note').textContent = c.exists ? 'A campaign with this name exists. Saving updates it.' : '';
+  let auto = $('#cf-auto'); if (!auto){ auto = el('p', 'ok-line'); auto.id = 'cf-auto'; $('#cb-form').prepend(auto); }
+  auto.textContent = c.auto_summary || ''; auto.hidden = !c.auto_summary;
   $('#cb-form').hidden = false; $('#cf-name').focus();
 }
 async function readBrief(req){
@@ -1354,6 +1356,7 @@ $('#cb-del').onclick = async () => {
 };
 const splitList = (v, sep) => v.split(sep).map(x => x.trim()).filter(Boolean);
 $('#cf-save').onclick = async () => {
+  if (DRAFT) delete DRAFT.auto_summary;
   const c = { ...DRAFT,
     name: $('#cf-name').value.trim(), pay: $('#cf-pay').value.trim(), sources: splitList($('#cf-sources').value, /\n/),
     hashtags: splitList($('#cf-tags').value, /[\s,]+/), extra_tags: splitList($('#cf-extra').value, /[\s,]+/),
@@ -2420,7 +2423,7 @@ function renderFinder(){
       try {
         const r = await api('/api/finder/import', { id: c.id }, 'POST', 90000);
         document.querySelector('[data-tab=rules]').click();
-        fillForm(r.campaign); delete DRAFT.read_rules; delete DRAFT.description;
+        fillForm(r.campaign); delete DRAFT.read_rules; delete DRAFT.description; delete DRAFT.auto_summary;
         $('#cb-status').textContent = 'From ' + site + ': ' + c.title + '. ' + (r.campaign.read_rules && r.campaign.read_rules.length ? 'Read the rules page too. ' : 'Open it on ' + site + ' to read the full rules. ') + (c.footage && c.footage.length ? 'Footage is on Frame.io: download it from the link in the rules, then drag it into Find clips. ' : '') + 'Check the details, then save.';
       } catch (e) { toast(e.message); }
       finally { a.disabled = false; a.textContent = c.added ? 'Update in Clip Engine' : 'Add to Clip Engine'; }
