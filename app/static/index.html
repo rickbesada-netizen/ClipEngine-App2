@@ -234,8 +234,11 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
       </div>
       <div class="panel">
         <h2>2 · Progress</h2>
-        <div class="row" id="jobs-retry-row" hidden><button class="btn" id="jobs-retry-all" type="button">Retry all failed</button>
-          <button class="btn" id="jobs-clear-failed" type="button">Remove all failed</button></div>
+        <div class="row" id="jobs-retry-row" hidden style="flex-wrap:wrap;align-items:center"><button class="btn" id="jobs-retry-all" type="button">Retry all failed</button>
+          <button class="btn" id="jobs-clear-failed" type="button">Remove all failed</button>
+          <span id="jobs-picked" hidden style="display:inline-flex;gap:8px;align-items:center"><button class="go" id="jobs-retry-picked" type="button">Retry ticked</button>
+          <button class="btn" id="jobs-remove-picked" type="button">Remove ticked</button></span>
+          <span class="hint" id="jobs-pick-hint">Tick videos below to retry or remove just those.</span></div>
         <p class="hint" id="jobs-note" hidden></p>
         <div class="jobs" id="jobs"></div>
       </div>
@@ -985,6 +988,14 @@ async function loadOllama(){
   } catch (e) {}
 }
 $('#cleanup').onclick = async () => { try { const r = await api('/api/cleanup', {}); toast('Freed ' + r.freed_mb + ' MB'); } catch (e) { toast(e.message); } };
+const JOB_PICKED = new Set();
+function jobsPickUpdate(){ const n = JOB_PICKED.size; $('#jobs-picked').hidden = !n; $('#jobs-pick-hint').hidden = !!n;
+  $('#jobs-retry-picked').textContent = 'Retry ' + n + ' ticked'; $('#jobs-remove-picked').textContent = 'Remove ' + n + ' ticked'; }
+$('#jobs-retry-picked').onclick = async () => { const ids = [...JOB_PICKED]; JOB_PICKED.clear();
+  for (const id of ids) await api('/api/jobs/' + id + '/retry', {}).catch(() => {}); toast(ids.length + ' back in the queue'); poll(true); };
+$('#jobs-remove-picked').onclick = async () => { const ids = [...JOB_PICKED];
+  if (!confirm('Remove ' + ids.length + ' video' + (ids.length === 1 ? '' : 's') + ' from this list? (Clips already made stay.)')) return;
+  JOB_PICKED.clear(); for (const id of ids) await api('/api/jobs/' + id + '/remove', {}).catch(() => {}); poll(true); };
 $('#jobs-retry-all').onclick = () => api('/api/jobs/retry-failed', { campaign: campaign.id }).then(r => { toast(r.count + ' back in the queue'); poll(true); }).catch(e => toast(e.message));
 $('#jobs-clear-failed').onclick = async () => { const ids = S.jobs.filter(j => j.campaign === campaign.id && (j.status === 'error' || j.status === 'stopped')).map(j => j.id);
   if (!ids.length || !confirm('Remove ' + ids.length + ' failed video' + (ids.length === 1 ? '' : 's') + ' from this list? (Clips already made stay.)')) return;
@@ -997,8 +1008,10 @@ function renderJobs(){
   // only this campaign's videos: the one being made, then what's next, then finished ones
   const jobs = S.jobs.filter(j => campaign && j.campaign === campaign.id);
   const failed = jobs.filter(j => j.status === 'error' || j.status === 'stopped');
-  $('#jobs-retry-row').hidden = failed.length < 2;
+  [...JOB_PICKED].forEach(id => { if (!failed.some(j => j.id === id)) JOB_PICKED.delete(id); });
+  $('#jobs-retry-row').hidden = failed.length < 1;
   $('#jobs-retry-all').textContent = 'Retry all ' + failed.length + ' failed';
+  jobsPickUpdate();
   const left = S.left || {}, here = campaign && left[campaign.id];
   const others = S.campaigns.filter(c => campaign && c.id !== campaign.id && left[c.id]).map(c => c.name + ' (' + (left[c.id].running + left[c.id].waiting) + ' left)');
   const bits = [];
@@ -1011,7 +1024,12 @@ function renderJobs(){
   if (!jobs.length){ box.append(el('p', 'empty', 'Pick videos from the sources on the left, or paste links, then press Find clips. Or press Make clips for me. Each video shows its progress here.')); return; }
   jobs.forEach(j => {
     const d = el('div', 'job ' + j.status);
-    d.append(el('div', 't', j.title || j.url));
+    if (j.status === 'error' || j.status === 'stopped'){
+      const t = el('label', 't'); t.style.cssText = 'display:flex;gap:8px;align-items:flex-start;cursor:pointer';
+      const cb = el('input'); cb.type = 'checkbox'; cb.className = 'job-pick'; cb.value = j.id; cb.checked = JOB_PICKED.has(j.id);
+      cb.onchange = () => { cb.checked ? JOB_PICKED.add(j.id) : JOB_PICKED.delete(j.id); jobsPickUpdate(); };
+      t.append(cb, document.createTextNode(j.title || j.url)); d.append(t);
+    } else d.append(el('div', 't', j.title || j.url));
     const tr = el('div', 'track'); const i = el('i'); i.style.width = Math.round((j.status === 'done' ? 1 : j.progress || 0) * 100) + '%'; tr.append(i); d.append(tr);
     d.append(el('div', 'm', ({ queued: 'Waiting', running: '', cancelling: 'Stopping…', stopped: '', error: '', done: '' }[j.status] || '') + (j.status === 'queued' ? '' : (j.message || ''))));
     const row = el('div', 'row');
