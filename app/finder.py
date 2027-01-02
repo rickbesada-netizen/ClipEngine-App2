@@ -66,6 +66,39 @@ def _long_texts(obj, depth: int = 0, path: str = "") -> list[str]:
     return out
 
 
+_DRAFT_KEY = re.compile(r"draft|pre_?approv|approvalbeforepost|requiresapproval", re.I)
+_DRAFT_TEXT = re.compile(r"submit (?:a|your) draft|draft (?:first|for (?:approval|review))|send (?:us )?(?:a|your) draft|"
+                         r"pre-?approv|approved draft|drafts? (?:must|need|will) be (?:approved|reviewed)|"
+                         r"(?:get|wait for) approval before posting|before (?:you )?post(?:ing)?,? (?:submit|send) (?:a|your) draft", re.I)
+
+
+def _flags(obj, depth=0, out=None):
+    """True/False values of keys that say whether a draft must be approved before posting."""
+    out = [] if out is None else out
+    if depth > 6:
+        return out
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(v, bool) and _DRAFT_KEY.search(str(k)):
+                out.append(v)
+            elif isinstance(v, (dict, list)):
+                _flags(v, depth + 1, out)
+    elif isinstance(obj, list):
+        for v in obj[:50]:
+            _flags(v, depth + 1, out)
+    return out
+
+
+def needs_draft(c: dict | None = None, text: str = ""):
+    """True: send a draft and wait for the brand before posting. False: post straight away. None: can't tell."""
+    flags = _flags(c or {})
+    if any(flags) or _DRAFT_TEXT.search(text or ""):
+        return True
+    if flags:
+        return False
+    return None
+
+
 def _item(c: dict, met: dict | None = None) -> dict | None:
     cid = c.get("id")
     if not cid or "availableBudgetRaw" not in c and "title" not in c:
@@ -97,6 +130,7 @@ def _item(c: dict, met: dict | None = None) -> dict | None:
         "opens_at": c.get("opensAt"),
         "total_views": met.get("totalViews"),
         "url": CAMPAIGN_URL.format(id=cid),
+        "draft_first": needs_draft(c, (c.get("description") or "") + "\n" + "\n".join(_long_texts(c))),
     }
 
 
@@ -257,6 +291,7 @@ def _vyro_item(c: dict) -> dict | None:
         "min_views": req.get("minViewsPerClip"),
         "min_length": (req.get("video") or {}).get("minLength"),
         "ends": (c.get("endDate") or "")[:10],
+        "draft_first": needs_draft(c, json.dumps(req)),
     }
 
 
@@ -374,7 +409,7 @@ def campaign_page(item: dict, timeout: int = 30) -> dict:
             text = plain[:30000]
     flight = _flight(html)
     refs = list(dict.fromkeys(re.findall(r"https?://(?:www\.)?(?:youtube\.com/(?:watch\?v=|@|playlist\?list=)|youtu\.be/|drive\.google\.com/)[^\s\"'\\<>)]+", flight + html)))
-    return {"text": text, "refs": refs[:10]}
+    return {"text": text, "refs": refs[:10], "draft_first": needs_draft(best or {}, text)}
 
 
 def rules_links(item: dict) -> list[str]:

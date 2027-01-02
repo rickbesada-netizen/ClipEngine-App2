@@ -377,6 +377,11 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
   </section>
 
   <section id="tab-discover" hidden>
+    <div class="panel" id="wb-panel" style="margin-bottom:14px">
+      <div class="row" style="justify-content:space-between"><h2>Waiting on the brand</h2><span class="hint" id="wb-count"></span></div>
+      <p class="hint">Every draft you've sent to Whop, across all your campaigns. The brand has to approve each one by hand and there's no set time, but they get <b>7 days</b>. After that, Content Rewards may check the clip itself. When a brand approves or rejects a draft, tick it here so you know what to post. <b>Don't wait on one slow brand:</b> keep clipping for campaigns that don't need a draft.</p>
+      <div id="wb-list"></div>
+    </div>
     <div class="panel" style="margin-bottom:14px">
       <h2>New campaigns on Whop and Vyro</h2>
       <p class="hint">Every live clipping campaign on Whop's Content Rewards (the main list plus each agency's own page: Reach, Clip Farm, Clipping Culture and the rest) and on Vyro, checked every 3 hours. To take one on: press <b>Open on Whop</b> (or Vyro) and join it there, then <b>Add to Clip Engine</b> sets it up here (rules, hashtags, pay, platforms). Joining stays your click on purpose: it's your account and your payouts.</p>
@@ -389,7 +394,8 @@ pre.brief{white-space:pre-wrap;font-family:var(--mono);font-size:11.5px;max-heig
         <div class="field"><label class="lbl" for="fd-budget">Min budget left ($)</label><input type="number" id="fd-budget" min="0" step="100"></div>
         <div class="field"><span class="lbl">Also</span>
           <label><input type="checkbox" id="fd-pool"> Show prize-pool campaigns</label>
-          <label><input type="checkbox" id="fd-apply"> Hide ones you must apply for</label></div>
+          <label><input type="checkbox" id="fd-apply"> Hide ones you must apply for</label>
+          <label><input type="checkbox" id="fd-nodraft"> Only ones with no draft needed (post straight away)</label></div>
       </div>
       <div class="row"><button class="go" id="fd-check" type="button" style="font-size:17px">Check now</button>
         <label class="lbl" for="fd-src" style="margin:0">From</label><select id="fd-src"><option value="">Every platform</option><option value="whop">Whop (Content Rewards)</option><option value="vyro">Vyro</option></select>
@@ -2427,16 +2433,16 @@ function bindFinder(){
   const st = S.settings;
   document.querySelectorAll('#fd-plats input').forEach(c => { c.checked = (st.finder_platforms || []).includes(c.value); });
   $('#fd-rate').value = st.finder_min_rate || 0; $('#fd-budget').value = st.finder_min_budget == null ? 300 : st.finder_min_budget;
-  $('#fd-pool').checked = st.finder_pool !== false; $('#fd-apply').checked = !!st.finder_hide_apply;
+  $('#fd-pool').checked = st.finder_pool !== false; $('#fd-apply').checked = !!st.finder_hide_apply; $('#fd-nodraft').checked = !!st.finder_no_draft;
 }
 async function saveFinder(){
   const settings = { finder_platforms: [...document.querySelectorAll('#fd-plats input:checked')].map(c => c.value),
     finder_min_rate: +$('#fd-rate').value || 0, finder_min_budget: +$('#fd-budget').value || 0,
-    finder_pool: $('#fd-pool').checked, finder_hide_apply: $('#fd-apply').checked };
+    finder_pool: $('#fd-pool').checked, finder_hide_apply: $('#fd-apply').checked, finder_no_draft: $('#fd-nodraft').checked };
   Object.assign(S.settings, settings);
   await api('/api/settings', { settings }); loadFinder(false);
 }
-['#fd-rate', '#fd-budget', '#fd-pool', '#fd-apply'].forEach(id => $(id).onchange = saveFinder);
+['#fd-rate', '#fd-budget', '#fd-pool', '#fd-apply', '#fd-nodraft'].forEach(id => $(id).onchange = saveFinder);
 document.querySelectorAll('#fd-plats input').forEach(c => c.onchange = saveFinder);
 $('#fd-all').onchange = () => renderFinder(); $('#fd-src').onchange = () => renderFinder();
 $('#fd-check').onclick = async () => {
@@ -2456,7 +2462,7 @@ function renderFinder(){
   if (!FD) return;
   const box = $('#fd-list'); box.innerHTML = '';
   const live = FD.campaigns.filter(c => c.live !== false && !c.hidden);
-  $('#fd-status').textContent = FD.busy ? (FD.progress || 'Checking...') : FD.error ? 'Last check failed: ' + FD.error : FD.checked ? live.length + ' live campaigns (' + live.filter(c => (c.source || 'whop') === 'whop').length + ' on Whop from ' + (FD.agencies || 'all') + ' agencies, ' + live.filter(c => c.source === 'vyro').length + ' on Vyro), ' + live.filter(c => c.match).length + ' match your filters. Checked ' + ago(FD.checked) + ', again every 3 hours.' : 'Not checked yet. Press Check now.';
+  $('#fd-status').textContent = FD.busy ? (FD.progress || 'Checking...') : FD.error ? 'Last check failed: ' + FD.error : FD.checked ? live.length + ' live campaigns (' + live.filter(c => (c.source || 'whop') === 'whop').length + ' on Whop from ' + (FD.agencies || 'all') + ' agencies, ' + live.filter(c => c.source === 'vyro').length + ' on Vyro), ' + live.filter(c => c.match).length + ' match your filters, ' + live.filter(c => c.draft_first === false).length + ' need no draft. Checked ' + ago(FD.checked) + ', again every 3 hours.' : 'Not checked yet. Press Check now.';
   const all = $('#fd-all').checked;
   const src = $('#fd-src').value;
   const list = FD.campaigns.filter(c => !c.hidden && c.live !== false && (all || c.match) && (!src || (c.source || 'whop') === src));
@@ -2471,6 +2477,8 @@ function renderFinder(){
     if (c.brand) tags.append(el('span', 'tag', c.brand));
     if (c.category) tags.append(el('span', 'tag', c.category));
     if (c.requires_application) tags.append(el('span', 'tag', 'Must apply'));
+    if (c.draft_first === false) tags.append(el('span', 'tag st-submitted', 'No draft needed'));
+    else if (c.draft_first) { const t = el('span', 'tag', 'Draft first (brand approves)'); t.style.borderColor = 'var(--bad)'; t.style.color = 'var(--bad)'; tags.append(t); }
     (c.platforms || []).forEach(p => tags.append(el('span', 'tag', PL[p] || p)));
     d.append(tags, el('h3', '', c.title));
     if (c.partial) d.append(el('div', 'big', 'Pay and budget: see ' + site));
@@ -2497,6 +2505,48 @@ function renderFinder(){
   });
 }
 loadFinder(false); setInterval(() => loadFinder(false), 60000);
+/* drafts waiting on the brand */
+let WB = null, WB_OPEN = {};
+async function loadWaiting(){
+  try { WB = await api('/api/whop/waiting'); } catch (e) { return; }
+  $('#wb-count').textContent = WB.waiting ? WB.waiting + ' waiting' + (WB.late ? ', ' + WB.late + ' past 7 days' : '') + (WB.approved ? ' \u00b7 ' + WB.approved + ' approved' : '') : '';
+  const box = $('#wb-list'); box.innerHTML = '';
+  if (!WB.campaigns.length){ box.append(el('p', 'empty', 'No drafts sent yet. When you send drafts with the Whop helper (or tick them as submitted), they show up here.')); return; }
+  const set = async (body) => { try { await api('/api/whop/result', body); loadWaiting(); } catch (e) { toast(e.message); } };
+  WB.campaigns.forEach(g => {
+    const d = el('div', 'fd');
+    const tags = el('div', 'tags');
+    if (g.late) { const t = el('span', 'tag', g.late + ' past 7 days'); t.style.borderColor = 'var(--bad)'; t.style.color = 'var(--bad)'; tags.append(t); }
+    if (g.waiting.length) tags.append(el('span', 'tag st-ready', g.waiting.length + ' waiting'));
+    if (g.approved) tags.append(el('span', 'tag st-submitted', g.approved + ' approved'));
+    if (g.rejected) tags.append(el('span', 'tag', g.rejected + ' rejected'));
+    d.append(tags, el('h3', '', g.name));
+    if (g.waiting.length){
+      const od = Math.floor(g.oldest_days);
+      d.append(el('div', 'hint', 'Oldest draft sent ' + (od < 1 ? 'today' : od === 1 ? '1 day ago' : od + ' days ago') + '. ' + (g.late ? 'Past the brand\u2019s 7 days: Content Rewards may now review these. Check the campaign\u2019s submissions page.' : 'Brand has ' + Math.max(0, Math.ceil(WB.limit_days - g.oldest_days)) + ' more day(s) on the oldest one.')));
+    }
+    if (g.approved > g.posted) d.append(el('div', 'ok-line', (g.approved - g.posted) + ' approved and not posted yet: post exactly that clip and caption, then submit the live link.'));
+    const row = el('div', 'row');
+    if (g.url){ const o = el('a', 'btn', 'Open on Whop'); o.href = g.url; o.target = '_blank'; o.rel = 'noopener'; row.append(o); }
+    if (g.waiting.length){
+      const a = el('button', 'btn', 'All approved'); a.type = 'button'; a.onclick = () => set({ campaign: g.campaign, result: 'approved' }); row.append(a);
+      const t = el('button', 'btn', WB_OPEN[g.campaign] ? 'Hide list' : 'Show each draft'); t.type = 'button'; t.onclick = () => { WB_OPEN[g.campaign] = !WB_OPEN[g.campaign]; loadWaiting(); }; row.append(t);
+    }
+    d.append(row);
+    if (WB_OPEN[g.campaign]) g.waiting.forEach(x => {
+      const r = el('div', 'row'); r.style.cssText = 'gap:8px;align-items:center;border-top:1px solid var(--line);padding:6px 0';
+      const days = Math.floor(x.days);
+      const lbl = el('span', x.late ? 'bad-line' : 'hint', (x.n ? x.n + ' \u00b7 ' : '') + x.hook + ' \u00b7 ' + (days < 1 ? 'today' : days + 'd'));
+      lbl.style.flex = '1';
+      const ok = el('button', 'btn', 'Approved'); ok.type = 'button'; ok.onclick = () => set({ ids: [x.id], result: 'approved' });
+      const no = el('button', 'btn', 'Rejected'); no.type = 'button'; no.onclick = () => set({ ids: [x.id], result: 'rejected' });
+      r.append(lbl, ok, no); d.append(r);
+    });
+    box.append(d);
+  });
+}
+loadWaiting(); setInterval(() => { if (!$('#tab-discover').hidden) loadWaiting(); }, 60000);
+document.addEventListener('click', e => { if (e.target.closest && e.target.closest('.tabs [data-tab=discover]')) setTimeout(loadWaiting, 200); }, true);
 /* poll */
 let first = true, fails = 0;
 async function poll(force){

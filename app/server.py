@@ -1036,6 +1036,68 @@ def whop_mark():
     return jsonify(ok=True)
 
 
+WHOP_WAIT_DAYS = 7  # brands get 7 days; after that Content Rewards may review the clip itself
+
+
+@APP.get("/api/whop/waiting")
+def whop_waiting():
+    """Drafts you've sent, across every campaign: still waiting on the brand, approved (post them), rejected."""
+    now = time.time()
+    by = {}
+    with LOCK:
+        names = {c["id"]: c for c in campaigns()}
+        for c in DB["clips"]:
+            if not c.get("whop_draft"):
+                continue
+            camp = names.get(c["campaign"]) or {"id": c["campaign"], "name": c["campaign"]}
+            g = by.setdefault(camp["id"], {"campaign": camp["id"], "name": camp.get("name", ""), "url": camp.get("join_url", ""),
+                                           "waiting": [], "approved": 0, "rejected": 0, "posted": 0})
+            res = c.get("whop_result") or ""
+            if res == "approved":
+                g["approved"] += 1
+                if c.get("status") in ("posted", "submitted"):
+                    g["posted"] += 1
+            elif res == "rejected":
+                g["rejected"] += 1
+            else:
+                days = (now - float(c["whop_draft"])) / 86400
+                g["waiting"].append({"id": c["id"], "hook": c.get("hook") or c.get("source_title") or "Clip",
+                                     "n": c.get("whop_n"), "sent": c["whop_draft"], "days": round(days, 1),
+                                     "late": days >= WHOP_WAIT_DAYS})
+    out = []
+    for g in by.values():
+        g["waiting"].sort(key=lambda x: x["sent"])
+        g["oldest_days"] = g["waiting"][0]["days"] if g["waiting"] else 0
+        g["late"] = sum(1 for x in g["waiting"] if x["late"])
+        out.append(g)
+    out.sort(key=lambda g: (-g["late"], -g["oldest_days"]))
+    return jsonify(campaigns=out, waiting=sum(len(g["waiting"]) for g in out), late=sum(g["late"] for g in out),
+                   approved=sum(g["approved"] for g in out), limit_days=WHOP_WAIT_DAYS)
+
+
+@APP.post("/api/whop/result")
+def whop_result():
+    """Approved / rejected / back to waiting, for one clip, a few, or every waiting draft in a campaign."""
+    b = request.get_json(force=True) or {}
+    res = b.get("result") or ""
+    if res not in ("approved", "rejected", "waiting"):
+        return jsonify(error="Pick approved, rejected or waiting."), 400
+    ids = set(b.get("ids") or [])
+    n = 0
+    with LOCK:
+        for c in DB["clips"]:
+            if not c.get("whop_draft"):
+                continue
+            if c["id"] in ids or (b.get("campaign") and c["campaign"] == b["campaign"] and not c.get("whop_result")):
+                if res == "waiting":
+                    c.pop("whop_result", None)
+                else:
+                    c["whop_result"], c["whop_result_at"] = res, time.time()
+                n += 1
+    save_db()
+    return jsonify(ok=True, changed=n)
+
+
 def _whop_files(camp, pool):
     """(clip, file name, caption) with numbered names that match the list: "01 - Your AI agent sounds sure.mp4"."""
     out, used = [], set()
@@ -3328,6 +3390,8 @@ def finder_matches(it: dict, st: dict) -> bool:
         return False
     if st.get("finder_hide_apply") and it.get("requires_application"):
         return False
+    if st.get("finder_no_draft") and it.get("draft_first"):
+        return False
     return True
 
 
@@ -3488,6 +3552,9 @@ def finder_import():
     draft["exists"] = draft["id"] in {c["id"] for c in campaigns()}
     draft["read_rules"] = read_rules
     draft["brief_v"] = 2
+    df = page.get("draft_first") if page.get("draft_first") is not None else it.get("draft_first")
+    if df is not None:
+        draft["draft_first"] = bool(df)
     draft["description"] = it.get("description", "")
     return jsonify(campaign=CI.with_brief_rules(draft))
 
